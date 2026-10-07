@@ -1,4 +1,4 @@
-const CACHE = 'recoral-v1';
+const CACHE = 'recoral-react-v1';
 
 self.addEventListener('install', () => {
 	self.skipWaiting();

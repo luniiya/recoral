@@ -4,8 +4,7 @@
 // hard jump near the top). Shared by AudioPlayer's own per-instance slider and
 // FloatingVolumeControl's page-level one, so both feel identical.
 const VOLUME_RANGE_DB = 50;
-
 export function sliderToGain(t: number): number {
-	if (t <= 0) return 0;
-	return Math.pow(10, ((t - 1) * VOLUME_RANGE_DB) / 20);
+  if (t <= 0) return 0;
+  return Math.pow(10, ((t - 1) * VOLUME_RANGE_DB) / 20);
 }

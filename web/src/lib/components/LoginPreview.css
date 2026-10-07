@@ -1,0 +1,27 @@
+/* Random accent picks a fresh hue per visit, there's no single color to show,
+	   so a moving rainbow stands in for "this changes every time" instead of
+	   freezing on one arbitrary hue in the preview. */
+.preview-rainbow.rc-1q7mply {
+  background: linear-gradient(
+    135deg,
+    #ff0000,
+    #ff9900,
+    #ffee00,
+    #33ff00,
+    #00e5ff,
+    #3300ff,
+    #cc00ff,
+    #ff0000
+  );
+  background-size: 300% 300%;
+  animation: rc-1q7mply-preview-rainbow-shift 4s linear infinite;
+}
+
+@keyframes rc-1q7mply-preview-rainbow-shift {
+  0% {
+    background-position: 0% 0%;
+  }
+  100% {
+    background-position: 100% 100%;
+  }
+}

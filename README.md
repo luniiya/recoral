@@ -6,6 +6,8 @@ Self-hostable voice recorder, a free and open Google Recorder alternative, the v
   <img src="design/screenshots/0.png" alt="recoral desktop and mobile" />
 </p>
 
+The browser, PWA, and Android app share a React and TypeScript frontend. See [web/README.md](web/README.md) for development and migration checks.
+
 ## What it does
 
 - Record audio from your phone, pwa or browser

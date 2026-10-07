@@ -1,0 +1,17 @@
+.confetti-piece.rc-1rrpklb {
+  top: -5%;
+  animation-name: rc-1rrpklb-confetti-fall;
+  animation-timing-function: cubic-bezier(0.35, 0, 0.65, 1);
+  animation-fill-mode: forwards;
+}
+
+@keyframes rc-1rrpklb-confetti-fall {
+  0% {
+    transform: translate(0, 0) rotate(0deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--drift), 115vh) rotate(var(--rotate-end));
+    opacity: 0.85;
+  }
+}

@@ -7,7 +7,6 @@ node_modules/
 # build output
 dist/
 build/
-.svelte-kit/
 
 # local sqlite data
 server/data/

@@ -20,7 +20,7 @@ RUN apk add --no-cache ffmpeg
 
 # A fresh, production-only install here instead of copying the build stage's
 # node_modules wholesale: that one carries every workspace's
-# devDependencies (Vite, SvelteKit, Tailwind, TypeScript, svelte-check, ...)
+# devDependencies (Vite, Tailwind, TypeScript, Playwright, ...)
 # since building the web app needs them, none of which the server actually
 # runs with, it only serves the web app's already-built static output. This
 # alone was most of what made the final image ~2.8GB.

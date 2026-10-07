@@ -1,0 +1,15 @@
+/* box-shadow only, never border/outline, so this can't add a gap or
+	   shift sibling cards, it just paints inside the card's own bounds. */
+.syncing-ring.rc-1yr2ja6 {
+  animation: rc-1yr2ja6-syncing-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes rc-1yr2ja6-syncing-pulse {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 1.5px var(--accent-500);
+  }
+  50% {
+    box-shadow: inset 0 0 0 3px var(--accent-500);
+  }
+}

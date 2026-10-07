@@ -1,0 +1,1169 @@
+/* @refresh reset */
+import React from "react";
+import {
+  state,
+  derived,
+  reactiveEffect,
+  prop,
+  useComponent,
+  eventHandler,
+  styleObject,
+  textValue,
+  Input,
+} from "$lib/reactivity";
+import type { Tag } from "@recoral/shared";
+import { fadeInAndPlay, fadeOutAndPause } from "$lib/audioFade";
+import AudioPlayer from "./AudioPlayer";
+import ConfirmDialog from "./ConfirmDialog";
+import FadeScroll from "./FadeScroll";
+import TagChip from "./TagChip";
+import TagChips from "./TagChips";
+import TagRemoveConfirm from "./TagRemoveConfirm";
+import Waveform from "./Waveform";
+import { formatTimestamp, recordingDisplayTitle } from "$lib/format";
+import { isNativePlatform } from "$lib/platform";
+import type { DisplayRecording } from "$lib/recordings";
+import { recordingsStore } from "$lib/recordings";
+import { tagsStore } from "$lib/tags";
+import {
+  parentTag,
+  tagBreadcrumb,
+  visibleTags as computeVisibleTags,
+} from "$lib/tagPath";
+import { useEscapeToClose } from "$lib/vimEscapeToClose";
+import StatusBarSpacer from "./StatusBarSpacer";
+interface Props {
+  recording: DisplayRecording;
+  onclose: () => void;
+}
+export type RecordingDetailHandle = {
+  handleClose: (...args: any[]) => any;
+  togglePlayback: (...args: any[]) => any;
+};
+export default function RecordingDetail(
+  __incoming: Props & {
+    ref?: React.Ref<RecordingDetailHandle>;
+  },
+) {
+  return useComponent(__incoming, (__props, __scope) => {
+    let recording = prop<Props["recording"]>(
+        __props,
+        "recording",
+        undefined,
+        false,
+      ),
+      onclose = prop<Props["onclose"]>(__props, "onclose", undefined, false);
+    let isLocal = derived(() => recording.value.syncStatus === "local");
+    let hasLocalFile = derived(
+      () => !!recordingsStore.localFilePath(recording.value.id),
+    );
+    let transcriptBusy = derived(
+      () =>
+        !isLocal.value &&
+        (recording.value.transcriptStatus === "pending" ||
+          recording.value.transcriptStatus === "processing"),
+    );
+    let visibleTags = derived(() =>
+      computeVisibleTags(recording.value.tagIds, tagsStore.list),
+    );
+    let activeTab = state<"audio" | "transcription">("audio");
+    let tagPickerOpen = state(false);
+    let pendingRemoveTag = state<Tag | null>(null);
+    let pendingDeleteLocal = state(false);
+    let pendingTrash = state(false);
+    let pendingRetranscribe = state(false);
+    let playbackTime = state(0);
+    let playbackPlaying = state(false);
+    let playbackEl = state<HTMLAudioElement | undefined>(undefined);
+    async function handleClose() {
+      if (playbackPlaying.value && playbackEl.value)
+        await fadeOutAndPause(playbackEl.value);
+      onclose.value();
+    }
+    function togglePlayback() {
+      if (!playbackEl.value) return;
+      if (playbackPlaying.value) void fadeOutAndPause(playbackEl.value);
+      else void fadeInAndPlay(playbackEl.value);
+    }
+    function searchByTag(tag: Tag) {
+      recordingsStore.setTagFilter(tag.id);
+      handleClose();
+    }
+    let transcribeError = state("");
+    let retrying = state(false);
+    let downloading = state(false);
+    let sharing = state(false);
+    let copied = state(false);
+    let copyTimeout: ReturnType<typeof setTimeout> | null = null;
+    function retryTranscription() {
+      transcribeError.value = "";
+      retrying.value = true;
+      recordingsStore
+        .retryTranscription(recording.value.id)
+        .then((result) => {
+          if (result.error) transcribeError.value = result.error;
+        })
+        .finally(() => (retrying.value = false));
+    }
+    async function copyTranscript() {
+      if (!recording.value.transcript) return;
+      await navigator.clipboard.writeText(recording.value.transcript);
+      copied.value = true;
+      if (copyTimeout) clearTimeout(copyTimeout);
+      copyTimeout = setTimeout(() => (copied.value = false), 1500);
+    }
+    reactiveEffect(() => {
+      if (
+        recording.value.transcriptStatus !== "pending" &&
+        recording.value.transcriptStatus !== "processing"
+      )
+        return;
+      const interval = setInterval(
+        () => recordingsStore.refreshOne(recording.value.id),
+        3000,
+      );
+      return () => clearInterval(interval);
+    });
+    function downloadRecording() {
+      if (isNativePlatform()) {
+        // "Download" on the phone means "make it play offline", not a
+        // browser Save As, caches the actual file in the app's own storage.
+        if (hasLocalFile.value || downloading.value) return;
+        downloading.value = true;
+        recordingsStore
+          .downloadForOffline(recording.value.id)
+          .catch((err) =>
+            console.error(
+              "[RecordingDetail] Failed to download for offline use:",
+              err,
+            ),
+          )
+          .finally(() => (downloading.value = false));
+        return;
+      }
+      const a = document.createElement("a");
+      a.href = recordingsStore.audioUrl(recording.value.id);
+      a.download = recordingDisplayTitle(recording.value).replace(
+        /[\\/:*?"<>|]/g,
+        "_",
+      );
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    async function shareRecording() {
+      if (sharing.value) return;
+      sharing.value = true;
+      try {
+        let filePath = recordingsStore.localFilePath(recording.value.id);
+        if (!filePath) {
+          await recordingsStore.downloadForOffline(recording.value.id);
+          filePath = recordingsStore.localFilePath(recording.value.id);
+        }
+        if (!filePath) return;
+        const { Share } = await import("@capacitor/share");
+        await Share.share({
+          title: recordingDisplayTitle(recording.value),
+          files: [filePath],
+        });
+      } catch (err) {
+        console.error("[RecordingDetail] Failed to share recording:", err);
+      } finally {
+        sharing.value = false;
+      }
+    }
+    reactiveEffect(() => {
+      function onKeydown(event: KeyboardEvent) {
+        if (!event.shiftKey || event.key.toLowerCase() !== "d") return;
+        const target = event.target as HTMLElement;
+        if (target.tagName === "INPUT" || target.tagName === "TEXTAREA") return;
+        event.preventDefault();
+        downloadRecording();
+      }
+      window.addEventListener("keydown", onKeydown);
+      return () => window.removeEventListener("keydown", onKeydown);
+    });
+    useEscapeToClose(() => void handleClose(), { skipWhileTyping: true });
+    return {
+      render: () => (
+        <>
+          {" "}
+          <div className={["flex h-full flex-col"].filter(Boolean).join(" ")}>
+            {" "}
+            <div className={["md:hidden"].filter(Boolean).join(" ")}>
+              {" "}
+              <StatusBarSpacer />{" "}
+            </div>{" "}
+            <div
+              className={["flex items-center justify-between px-5 py-3"]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {" "}
+              <button
+                aria-label={"Close"}
+                className={[
+                  "flex size-8 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-white/5",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                onClick={eventHandler(handleClose)}
+              >
+                {" "}
+                <svg
+                  viewBox={"0 0 24 24"}
+                  fill={"none"}
+                  stroke={"currentColor"}
+                  strokeWidth={"1.8"}
+                  className={["size-4 md:hidden"].filter(Boolean).join(" ")}
+                >
+                  {" "}
+                  <path
+                    strokeLinecap={"round"}
+                    strokeLinejoin={"round"}
+                    d={"M15 18l-6-6 6-6"}
+                  ></path>{" "}
+                </svg>{" "}
+                <svg
+                  viewBox={"0 0 24 24"}
+                  fill={"none"}
+                  stroke={"currentColor"}
+                  strokeWidth={"1.8"}
+                  className={["hidden size-4 md:block"]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {" "}
+                  <path
+                    strokeLinecap={"round"}
+                    strokeLinejoin={"round"}
+                    d={"M18 6 6 18M6 6l12 12"}
+                  ></path>{" "}
+                </svg>{" "}
+              </button>{" "}
+              <div
+                className={["flex items-center gap-1"]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {" "}
+                {!isLocal.value && !isNativePlatform() ? (
+                  <>
+                    {" "}
+                    <button
+                      aria-label={
+                        recording.value.favorite ? "Unfavourite" : "Favourite"
+                      }
+                      title={
+                        recording.value.favorite ? "Unfavourite" : "Favourite"
+                      }
+                      className={[
+                        "flex size-8 items-center justify-center rounded-full transition hover:bg-gray-100 dark:hover:bg-white/5\n\t\t\t\t\t\t" +
+                          textValue(
+                            recording.value.favorite
+                              ? "text-accent-500"
+                              : "text-gray-400 hover:text-accent-500",
+                          ),
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={eventHandler(() =>
+                        recordingsStore.toggleFavorite(recording.value.id),
+                      )}
+                    >
+                      {" "}
+                      <svg
+                        viewBox={"0 0 24 24"}
+                        fill={
+                          recording.value.favorite ? "currentColor" : "none"
+                        }
+                        stroke={"currentColor"}
+                        strokeWidth={"1.8"}
+                        className={["size-4"].filter(Boolean).join(" ")}
+                      >
+                        {" "}
+                        <path
+                          strokeLinecap={"round"}
+                          strokeLinejoin={"round"}
+                          d={
+                            "M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z"
+                          }
+                        ></path>{" "}
+                      </svg>{" "}
+                    </button>{" "}
+                  </>
+                ) : null}{" "}
+                <button
+                  aria-label={
+                    isNativePlatform()
+                      ? hasLocalFile.value
+                        ? "Downloaded for offline use"
+                        : "Download for offline use"
+                      : "Download"
+                  }
+                  title={
+                    isNativePlatform()
+                      ? hasLocalFile.value
+                        ? "Downloaded for offline use"
+                        : "Download for offline use"
+                      : "Download (Shift+D)"
+                  }
+                  disabled={
+                    isNativePlatform() &&
+                    (hasLocalFile.value || downloading.value)
+                  }
+                  className={[
+                    "flex size-8 items-center justify-center rounded-full transition hover:bg-gray-100 dark:hover:bg-white/5\n\t\t\t\t\t" +
+                      textValue(
+                        isNativePlatform() && hasLocalFile.value
+                          ? "text-accent-500"
+                          : "text-gray-400 hover:text-accent-600",
+                      ),
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onClick={eventHandler(downloadRecording)}
+                >
+                  {" "}
+                  <svg
+                    viewBox={"0 0 24 24"}
+                    fill={"none"}
+                    stroke={"currentColor"}
+                    strokeWidth={"1.8"}
+                    className={["size-4"].filter(Boolean).join(" ")}
+                  >
+                    {" "}
+                    <path
+                      strokeLinecap={"round"}
+                      strokeLinejoin={"round"}
+                      d={
+                        "M12 4v12m0 0 4-4m-4 4-4-4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"
+                      }
+                    ></path>{" "}
+                  </svg>{" "}
+                </button>{" "}
+                {isNativePlatform() ? (
+                  <>
+                    {" "}
+                    <button
+                      aria-label={"Share"}
+                      title={"Share"}
+                      disabled={sharing.value}
+                      className={[
+                        "flex size-8 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-accent-600 dark:hover:bg-white/5",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={eventHandler(shareRecording)}
+                    >
+                      {" "}
+                      <svg
+                        viewBox={"0 0 24 24"}
+                        fill={"none"}
+                        stroke={"currentColor"}
+                        strokeWidth={"1.8"}
+                        className={["size-4"].filter(Boolean).join(" ")}
+                      >
+                        {" "}
+                        <circle cx={"18"} cy={"5"} r={"2.5"}></circle>{" "}
+                        <circle cx={"6"} cy={"12"} r={"2.5"}></circle>{" "}
+                        <circle cx={"18"} cy={"19"} r={"2.5"}></circle>{" "}
+                        <path
+                          strokeLinecap={"round"}
+                          d={"m8.2 10.7 7.6-4.4M8.2 13.3l7.6 4.4"}
+                        ></path>{" "}
+                      </svg>{" "}
+                    </button>{" "}
+                  </>
+                ) : null}{" "}
+                {!isLocal.value ? (
+                  <>
+                    {" "}
+                    <button
+                      aria-label={
+                        recording.value.archivedAt ? "Unarchive" : "Archive"
+                      }
+                      title={
+                        recording.value.archivedAt ? "Unarchive" : "Archive"
+                      }
+                      className={[
+                        "flex size-8 items-center justify-center rounded-full transition hover:bg-gray-100 dark:hover:bg-white/5\n\t\t\t\t\t\t" +
+                          textValue(
+                            recording.value.archivedAt
+                              ? "text-accent-500"
+                              : "text-gray-400 hover:text-accent-600",
+                          ),
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={eventHandler(() => {
+                        if (recording.value.archivedAt)
+                          recordingsStore.unarchive(recording.value.id);
+                        else recordingsStore.archive(recording.value.id);
+                        handleClose();
+                      })}
+                    >
+                      {" "}
+                      <svg
+                        viewBox={"0 0 24 24"}
+                        fill={"none"}
+                        stroke={"currentColor"}
+                        strokeWidth={"1.8"}
+                        className={["size-4"].filter(Boolean).join(" ")}
+                      >
+                        {" "}
+                        <path
+                          strokeLinecap={"round"}
+                          strokeLinejoin={"round"}
+                          d={
+                            "M4 4h16v4H4V4Zm1 4v11a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8M10 13h4"
+                          }
+                        ></path>{" "}
+                      </svg>{" "}
+                    </button>{" "}
+                  </>
+                ) : null}{" "}
+                <button
+                  aria-label={isLocal.value ? "Delete" : "Move to bin"}
+                  title={isLocal.value ? "Delete" : "Move to bin"}
+                  className={[
+                    "flex size-8 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-red-500 dark:hover:bg-white/5",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onClick={eventHandler(() => {
+                    if (isLocal.value) pendingDeleteLocal.value = true;
+                    else pendingTrash.value = true;
+                  })}
+                >
+                  {" "}
+                  <svg
+                    viewBox={"0 0 24 24"}
+                    fill={"none"}
+                    stroke={"currentColor"}
+                    strokeWidth={"1.8"}
+                    className={["size-4"].filter(Boolean).join(" ")}
+                  >
+                    {" "}
+                    <path
+                      strokeLinecap={"round"}
+                      strokeLinejoin={"round"}
+                      d={
+                        "M4 7h16M9 7V4h6v3m-8 0 .8 12.4a2 2 0 0 0 2 1.6h4.4a2 2 0 0 0 2-1.6L18 7"
+                      }
+                    ></path>{" "}
+                  </svg>{" "}
+                </button>{" "}
+              </div>{" "}
+            </div>{" "}
+            <div
+              className={["flex flex-col gap-3 px-5 py-4"]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {" "}
+              <div
+                className={["flex items-baseline justify-between gap-3"]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {" "}
+                <Input
+                  placeholder={formatTimestamp(recording.value.createdAt)}
+                  value={recording.value.title}
+                  aria-label={"Recording title"}
+                  className={[
+                    "min-w-0 flex-1 truncate bg-transparent text-lg font-semibold text-gray-900 outline-none dark:text-gray-100",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  onNativeChange={eventHandler((e) =>
+                    recordingsStore.updateTitle(
+                      recording.value.id,
+                      e.currentTarget.value,
+                    ),
+                  )}
+                />{" "}
+                {recording.value.title ? (
+                  <>
+                    {" "}
+                    <span
+                      className={["shrink-0 text-xs text-gray-400"]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {formatTimestamp(recording.value.createdAt)}
+                    </span>{" "}
+                  </>
+                ) : null}{" "}
+              </div>{" "}
+              <Input
+                placeholder={"Add a description…"}
+                value={recording.value.description}
+                aria-label={"Recording description"}
+                className={[
+                  "w-full bg-transparent text-sm text-gray-500 outline-none dark:text-gray-400",
+                ]
+                  .filter(Boolean)
+                  .join(" ")}
+                onNativeChange={eventHandler((e) =>
+                  recordingsStore.updateDescription(
+                    recording.value.id,
+                    e.currentTarget.value,
+                  ),
+                )}
+              />{" "}
+              <div
+                className={["relative flex flex-wrap items-center gap-1.5"]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {" "}
+                {visibleTags.value.map((tag, __index) => (
+                  <React.Fragment key={tag.id}>
+                    {
+                      <>
+                        {" "}
+                        <TagChip
+                          tag={tag}
+                          label={tagBreadcrumb(tag.name)}
+                          parentHue={
+                            parentTag(tag, tagsStore.list)?.hue ?? null
+                          }
+                          selected={true}
+                          onclick={() => searchByTag(tag)}
+                          onholddelete={() => (pendingRemoveTag.value = tag)}
+                        />{" "}
+                      </>
+                    }
+                  </React.Fragment>
+                ))}{" "}
+                {tagsStore.list.length > 0 && !isLocal.value ? (
+                  <>
+                    {" "}
+                    <button
+                      className={[
+                        "rounded-full px-2.5 py-1 text-xs text-gray-400 ring-1 ring-gray-200 transition hover:bg-gray-100 dark:ring-white/10 dark:hover:bg-white/5",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={eventHandler(
+                        () => (tagPickerOpen.value = !tagPickerOpen.value),
+                      )}
+                    >
+                      {" + tag "}
+                    </button>{" "}
+                  </>
+                ) : null}{" "}
+                {tagPickerOpen.value &&
+                tagsStore.list.length > 0 &&
+                !isLocal.value ? (
+                  <>
+                    {" "}
+                    <button
+                      aria-label={"Close tag picker"}
+                      className={["fixed inset-0 z-10 cursor-default"]
+                        .filter(Boolean)
+                        .join(" ")}
+                      onClick={eventHandler(
+                        () => (tagPickerOpen.value = false),
+                      )}
+                    ></button>{" "}
+                    <div
+                      className={[
+                        "card accent-scrollbar absolute top-full left-0 z-20 mt-1 max-h-64 w-56 overflow-y-auto p-3",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {" "}
+                      <TagChips
+                        tags={tagsStore.list}
+                        allTags={tagsStore.list}
+                        selected={recording.value.tagIds}
+                        ontoggle={(tagId) =>
+                          recordingsStore.toggleRecordingTag(
+                            recording.value.id,
+                            tagId,
+                          )
+                        }
+                      />{" "}
+                    </div>{" "}
+                  </>
+                ) : null}{" "}
+              </div>{" "}
+              {pendingRemoveTag.value ? (
+                <>
+                  {" "}
+                  <TagRemoveConfirm
+                    label={tagBreadcrumb(pendingRemoveTag.value.name)}
+                    onconfirm={() => {
+                      if (pendingRemoveTag.value)
+                        recordingsStore.toggleRecordingTag(
+                          recording.value.id,
+                          pendingRemoveTag.value.id,
+                        );
+                      pendingRemoveTag.value = null;
+                    }}
+                    oncancel={() => (pendingRemoveTag.value = null)}
+                  />{" "}
+                </>
+              ) : null}{" "}
+              {pendingDeleteLocal.value ? (
+                <>
+                  {" "}
+                  <ConfirmDialog
+                    confirmLabel={"Delete"}
+                    danger={true}
+                    onconfirm={() => {
+                      pendingDeleteLocal.value = false;
+                      recordingsStore.deleteForever(recording.value.id);
+                      handleClose();
+                    }}
+                    onclose={() => (pendingDeleteLocal.value = false)}
+                    message={() => (
+                      <>
+                        {
+                          " Delete this recording? It has not been uploaded yet, this cannot be undone. "
+                        }
+                      </>
+                    )}
+                  />{" "}
+                </>
+              ) : null}{" "}
+              {pendingRetranscribe.value ? (
+                <>
+                  {" "}
+                  <ConfirmDialog
+                    confirmLabel={"Retranscribe"}
+                    onconfirm={() => {
+                      pendingRetranscribe.value = false;
+                      retryTranscription();
+                    }}
+                    onclose={() => (pendingRetranscribe.value = false)}
+                    message={() => (
+                      <>
+                        {
+                          " Retranscribe this recording? This will replace the current transcript. "
+                        }
+                      </>
+                    )}
+                  />{" "}
+                </>
+              ) : null}{" "}
+              {pendingTrash.value ? (
+                <>
+                  {" "}
+                  <ConfirmDialog
+                    confirmLabel={"Delete"}
+                    danger={true}
+                    onconfirm={() => {
+                      pendingTrash.value = false;
+                      recordingsStore.trash(recording.value.id);
+                      handleClose();
+                    }}
+                    onclose={() => (pendingTrash.value = false)}
+                    message={() => <>{" Delete this recording? "}</>}
+                  />{" "}
+                </>
+              ) : null}{" "}
+            </div>{" "}
+            <div
+              className={[
+                "mx-5 my-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-accent-50 dark:bg-accent-500/10",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {" "}
+              <div
+                className={["flex-1 overflow-y-auto px-5 py-6"]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {" "}
+                {activeTab.value === "audio" ? (
+                  <>
+                    {" "}
+                    <div
+                      className={["flex h-full w-full items-center"]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {" "}
+                      <Waveform
+                        src={recordingsStore.audioUrl(recording.value.id)}
+                        currentTime={playbackTime.value}
+                        playing={playbackPlaying.value}
+                        audioEl={playbackEl.value}
+                      />{" "}
+                    </div>{" "}
+                  </>
+                ) : (
+                  <>
+                    {recording.value.transcript ? (
+                      <>
+                        {" "}
+                        <div
+                          className={["flex h-full flex-col gap-3"]
+                            .filter(Boolean)
+                            .join(" ")}
+                        >
+                          {" "}
+                          {!isLocal.value &&
+                          (recording.value.transcriptStatus === "pending" ||
+                            recording.value.transcriptStatus ===
+                              "processing") ? (
+                            <>
+                              {" "}
+                              <span
+                                className={[
+                                  "flex items-center gap-1.5 text-xs text-gray-400",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ")}
+                              >
+                                {" "}
+                                <svg
+                                  viewBox={"0 0 24 24"}
+                                  fill={"none"}
+                                  className={[
+                                    "size-3.5 animate-spin text-accent-500",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ")}
+                                >
+                                  {" "}
+                                  <circle
+                                    cx={"12"}
+                                    cy={"12"}
+                                    r={"9"}
+                                    stroke={"currentColor"}
+                                    strokeWidth={"3"}
+                                    strokeOpacity={"0.25"}
+                                  ></circle>{" "}
+                                  <path
+                                    d={"M21 12a9 9 0 0 0-9-9"}
+                                    stroke={"currentColor"}
+                                    strokeWidth={"3"}
+                                    strokeLinecap={"round"}
+                                  ></path>{" "}
+                                </svg>
+                                {" Retranscribing… "}
+                              </span>{" "}
+                            </>
+                          ) : (
+                            <>
+                              {!isLocal.value && transcribeError.value ? (
+                                <>
+                                  {" "}
+                                  <span
+                                    className={[
+                                      "text-xs text-red-500 dark:text-red-400",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" ")}
+                                  >
+                                    {transcribeError.value}
+                                  </span>{" "}
+                                </>
+                              ) : null}
+                            </>
+                          )}{" "}
+                          <FadeScroll
+                            class={"accent-scrollbar"}
+                            fadeFrom={"from-accent-50 dark:from-accent-500/10"}
+                            children={() => (
+                              <>
+                                {" "}
+                                <p
+                                  className={[
+                                    "select-text text-sm whitespace-pre-wrap text-gray-700 dark:text-gray-300",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ")}
+                                  style={
+                                    {
+                                      ...styleObject(
+                                        "-webkit-touch-callout: default;",
+                                      ),
+                                    } as React.CSSProperties
+                                  }
+                                >
+                                  {" "}
+                                  {recording.value.transcript}{" "}
+                                </p>{" "}
+                              </>
+                            )}
+                          />{" "}
+                        </div>{" "}
+                      </>
+                    ) : (
+                      <>
+                        {recording.value.transcriptStatus === "pending" ||
+                        recording.value.transcriptStatus === "processing" ? (
+                          <>
+                            {" "}
+                            <div
+                              className={[
+                                "flex h-full flex-col items-center justify-center gap-2 text-sm text-gray-400",
+                              ]
+                                .filter(Boolean)
+                                .join(" ")}
+                            >
+                              {" "}
+                              <svg
+                                viewBox={"0 0 24 24"}
+                                fill={"none"}
+                                className={[
+                                  "size-5 animate-spin text-accent-500",
+                                ]
+                                  .filter(Boolean)
+                                  .join(" ")}
+                              >
+                                {" "}
+                                <circle
+                                  cx={"12"}
+                                  cy={"12"}
+                                  r={"9"}
+                                  stroke={"currentColor"}
+                                  strokeWidth={"2.5"}
+                                  strokeOpacity={"0.25"}
+                                ></circle>{" "}
+                                <path
+                                  d={"M21 12a9 9 0 0 0-9-9"}
+                                  stroke={"currentColor"}
+                                  strokeWidth={"2.5"}
+                                  strokeLinecap={"round"}
+                                ></path>{" "}
+                              </svg>{" "}
+                              {recording.value.transcriptStatus === "processing"
+                                ? "Transcribing…"
+                                : "Queued for transcription…"}{" "}
+                            </div>{" "}
+                          </>
+                        ) : (
+                          <>
+                            {recording.value.transcriptStatus === "failed" ? (
+                              <>
+                                {" "}
+                                <div
+                                  className={[
+                                    "flex h-full flex-col items-center justify-center gap-2 text-center text-sm",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ")}
+                                >
+                                  {" "}
+                                  <p
+                                    className={["text-gray-400"]
+                                      .filter(Boolean)
+                                      .join(" ")}
+                                  >
+                                    {"Transcription failed"}
+                                  </p>{" "}
+                                  {transcribeError.value ? (
+                                    <>
+                                      <p
+                                        className={[
+                                          "text-xs text-red-500 dark:text-red-400",
+                                        ]
+                                          .filter(Boolean)
+                                          .join(" ")}
+                                      >
+                                        {transcribeError.value}
+                                      </p>
+                                    </>
+                                  ) : null}{" "}
+                                  <button
+                                    disabled={retrying.value}
+                                    className={[
+                                      "mt-1 rounded-full px-4 py-1.5 text-xs font-semibold text-accent-600 ring-1 ring-accent-200 transition hover:bg-accent-50 disabled:opacity-60 dark:text-accent-400 dark:ring-accent-500/30 dark:hover:bg-accent-500/10",
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" ")}
+                                    onClick={eventHandler(retryTranscription)}
+                                  >
+                                    {" "}
+                                    {retrying.value
+                                      ? "Retrying…"
+                                      : "Retry"}{" "}
+                                  </button>{" "}
+                                </div>{" "}
+                              </>
+                            ) : (
+                              <>
+                                {" "}
+                                <div
+                                  className={[
+                                    "flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-gray-400",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" ")}
+                                >
+                                  {" "}
+                                  <p>{"No transcription yet"}</p>{" "}
+                                  {transcribeError.value ? (
+                                    <>
+                                      <p
+                                        className={[
+                                          "text-xs text-red-500 dark:text-red-400",
+                                        ]
+                                          .filter(Boolean)
+                                          .join(" ")}
+                                      >
+                                        {transcribeError.value}
+                                      </p>
+                                    </>
+                                  ) : null}{" "}
+                                  {!isLocal.value ? (
+                                    <>
+                                      {" "}
+                                      <button
+                                        disabled={retrying.value}
+                                        className={[
+                                          "mt-1 rounded-full px-4 py-1.5 text-xs font-semibold text-accent-600 ring-1 ring-accent-200 transition hover:bg-accent-50 disabled:opacity-60 dark:text-accent-400 dark:ring-accent-500/30 dark:hover:bg-accent-500/10",
+                                        ]
+                                          .filter(Boolean)
+                                          .join(" ")}
+                                        onClick={eventHandler(
+                                          retryTranscription,
+                                        )}
+                                      >
+                                        {" "}
+                                        {retrying.value
+                                          ? "Starting…"
+                                          : "Transcribe"}{" "}
+                                      </button>{" "}
+                                    </>
+                                  ) : null}{" "}
+                                </div>{" "}
+                              </>
+                            )}
+                          </>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}{" "}
+              </div>{" "}
+              <div
+                className={["@container flex items-center gap-2 px-5 pb-3"]
+                  .filter(Boolean)
+                  .join(" ")}
+              >
+                {" "}
+                {/*  Three independent flex zones (not one crowded corner) so the tab
+                                 pill always lands dead center regardless of which of these two
+                                 buttons is showing, rather than fighting Copy/Retranscribe for
+                                 space on a single side.  */}{" "}
+                <div
+                  className={["flex flex-1 items-center"]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {" "}
+                  {activeTab.value === "transcription" &&
+                  recording.value.transcript &&
+                  !isLocal.value &&
+                  !transcriptBusy.value ? (
+                    <>
+                      {" "}
+                      {/*  @container (on the row above) so this responds to the
+                                             panel's own real width, not the viewport: below @lg
+                                             (32rem) it collapses to an icon-only circle (same size
+                                             as Copy's, size-8) since the full text pushes the tab
+                                             pill/Copy off the edge well before the panel gets
+                                             narrow, confirmed by an actual screenshot at a width
+                                             the old @sm threshold still let through.  */}{" "}
+                      <button
+                        disabled={retrying.value}
+                        aria-label={"Retranscribe"}
+                        className={[
+                          "flex size-8 items-center justify-center gap-1.5 rounded-full text-accent-600 transition hover:bg-accent-50 disabled:opacity-60 dark:text-accent-400 dark:hover:bg-accent-500/10 @lg:size-auto @lg:px-3 @lg:py-1.5",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        onClick={eventHandler(
+                          () => (pendingRetranscribe.value = true),
+                        )}
+                      >
+                        {" "}
+                        <svg
+                          viewBox={"0 0 24 24"}
+                          fill={"none"}
+                          stroke={"currentColor"}
+                          strokeWidth={"1.8"}
+                          className={["size-3.5 shrink-0"]
+                            .filter(Boolean)
+                            .join(" ")}
+                        >
+                          {" "}
+                          <path
+                            strokeLinecap={"round"}
+                            strokeLinejoin={"round"}
+                            d={
+                              "M16.0228 9.34841H21.0154V9.34663M2.98413 19.6444V14.6517M2.98413 14.6517L7.97677 14.6517M2.98413 14.6517L6.16502 17.8347C7.15555 18.8271 8.41261 19.58 9.86436 19.969C14.2654 21.1483 18.7892 18.5364 19.9685 14.1353M4.03073 9.86484C5.21 5.46374 9.73377 2.85194 14.1349 4.03121C15.5866 4.4202 16.8437 5.17312 17.8342 6.1655L21.0154 9.34663M21.0154 4.3558V9.34663"
+                            }
+                          ></path>{" "}
+                        </svg>{" "}
+                        <span
+                          className={["hidden text-xs font-semibold @lg:inline"]
+                            .filter(Boolean)
+                            .join(" ")}
+                        >
+                          {retrying.value ? "Starting…" : "Retranscribe"}
+                        </span>{" "}
+                      </button>{" "}
+                    </>
+                  ) : null}{" "}
+                </div>{" "}
+                <div
+                  className={[
+                    "inline-flex shrink-0 rounded-full bg-black/5 p-1 dark:bg-white/10",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {" "}
+                  <button
+                    className={[
+                      "rounded-full px-4 py-1.5 text-sm font-medium transition\n\t\t\t\t\t\t" +
+                        textValue(
+                          activeTab.value === "audio"
+                            ? "bg-accent-500 text-white"
+                            : "text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white",
+                        ),
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    onClick={eventHandler(() => (activeTab.value = "audio"))}
+                  >
+                    {" Audio "}
+                  </button>{" "}
+                  <button
+                    className={[
+                      "rounded-full px-4 py-1.5 text-sm font-medium transition\n\t\t\t\t\t\t" +
+                        textValue(
+                          activeTab.value === "transcription"
+                            ? "bg-accent-500 text-white"
+                            : "text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white",
+                        ),
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    onClick={eventHandler(
+                      () => (activeTab.value = "transcription"),
+                    )}
+                  >
+                    {" Transcription "}
+                  </button>{" "}
+                </div>{" "}
+                <div
+                  className={["flex flex-1 items-center justify-end"]
+                    .filter(Boolean)
+                    .join(" ")}
+                >
+                  {" "}
+                  {activeTab.value === "transcription" &&
+                  recording.value.transcript &&
+                  !transcriptBusy.value ? (
+                    <>
+                      {" "}
+                      <button
+                        aria-label={"Copy transcript"}
+                        className={[
+                          "flex size-8 items-center justify-center rounded-full text-accent-600 transition hover:bg-accent-50 dark:text-accent-400 dark:hover:bg-accent-500/10",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        onClick={eventHandler(copyTranscript)}
+                      >
+                        {" "}
+                        {copied.value ? (
+                          <>
+                            {" "}
+                            <svg
+                              viewBox={"0 0 24 24"}
+                              fill={"none"}
+                              stroke={"currentColor"}
+                              strokeWidth={"2"}
+                              className={["size-4"].filter(Boolean).join(" ")}
+                            >
+                              {" "}
+                              <path
+                                strokeLinecap={"round"}
+                                strokeLinejoin={"round"}
+                                d={"M5 13l4.5 4.5L19 7.5"}
+                              ></path>{" "}
+                            </svg>{" "}
+                          </>
+                        ) : (
+                          <>
+                            {" "}
+                            <svg
+                              viewBox={"0 0 24 24"}
+                              fill={"none"}
+                              stroke={"currentColor"}
+                              strokeWidth={"1.8"}
+                              className={["size-4"].filter(Boolean).join(" ")}
+                            >
+                              {" "}
+                              <rect
+                                x={"8"}
+                                y={"8"}
+                                width={"11"}
+                                height={"11"}
+                                rx={"1.5"}
+                              ></rect>{" "}
+                              <path
+                                d={"M5 15V6a1 1 0 0 1 1-1h9"}
+                                strokeLinecap={"round"}
+                              ></path>{" "}
+                            </svg>{" "}
+                          </>
+                        )}{" "}
+                      </button>{" "}
+                    </>
+                  ) : null}{" "}
+                </div>{" "}
+              </div>{" "}
+            </div>{" "}
+            <div
+              className={[
+                "px-5 pt-4 pb-[calc(1rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom)))] md:pb-4",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              {" "}
+              <AudioPlayer
+                src={recordingsStore.audioUrl(recording.value.id)}
+                title={recordingDisplayTitle(recording.value)}
+                currentTime={playbackTime.value}
+                onCurrentTimeChange={(__value) => {
+                  playbackTime.value = __value;
+                }}
+                playing={playbackPlaying.value}
+                onPlayingChange={(__value) => {
+                  playbackPlaying.value = __value;
+                }}
+                audioEl={playbackEl.value}
+                onAudioElChange={(__value) => {
+                  playbackEl.value = __value;
+                }}
+                favorite={recording.value.favorite}
+                onToggleFavorite={
+                  isLocal.value
+                    ? undefined
+                    : () => recordingsStore.toggleFavorite(recording.value.id)
+                }
+              />{" "}
+            </div>{" "}
+          </div>
+        </>
+      ),
+      exposed: { handleClose, togglePlayback },
+    };
+  });
+}

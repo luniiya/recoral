@@ -10,7 +10,7 @@
 // actively debugging without shipping into what an actual self-hosted user
 // runs.
 const bootStart = Date.now();
-
 export function bootLog(...args: unknown[]) {
-	if (import.meta.env.DEV) console.log(`[boot +${Date.now() - bootStart}ms]`, ...args);
+  if (import.meta.env.DEV)
+    console.log(`[boot +${Date.now() - bootStart}ms]`, ...args);
 }

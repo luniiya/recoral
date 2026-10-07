@@ -1,0 +1,20 @@
+/* Shifting by exactly one wavelength (14px, matching WAVE_LENGTH) loops
+	   seamlessly since the wave is periodic. Paused via animation-play-state
+	   rather than removed, so it resumes mid-phase instead of resetting. */
+.wave-path.rc-1kl7uug {
+  animation: rc-1kl7uug-wave-scroll 1.1s linear infinite;
+  animation-play-state: paused;
+}
+
+.wave-path.wave-active.rc-1kl7uug {
+  animation-play-state: running;
+}
+
+@keyframes rc-1kl7uug-wave-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-14px);
+  }
+}

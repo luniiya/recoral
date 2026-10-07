@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -6,56 +6,56 @@
    rather than a Google Fonts <link> since this is a self-hosted app, single
    variable-weight file covers the 400-700 range the wordmark ever uses. */
 @font-face {
-	font-family: 'Rubik';
-	font-style: normal;
-	font-weight: 400 700;
-	font-display: swap;
-	src: url('/fonts/rubik-latin-variable.woff2') format('woff2');
+  font-family: "Rubik";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/rubik-latin-variable.woff2") format("woff2");
 }
 
 @theme {
-	/* resolved through --accent-* custom properties (see :root) so a user's
+  /* resolved through --accent-* custom properties (see :root) so a user's
 	   chosen accent hue can be swapped at runtime without recompiling CSS */
-	--color-accent-50: var(--accent-50);
-	--color-accent-100: var(--accent-100);
-	--color-accent-400: var(--accent-400);
-	--color-accent-500: var(--accent-500);
-	--color-accent-600: var(--accent-600);
-	--color-accent-700: var(--accent-700);
+  --color-accent-50: var(--accent-50);
+  --color-accent-100: var(--accent-100);
+  --color-accent-400: var(--accent-400);
+  --color-accent-500: var(--accent-500);
+  --color-accent-600: var(--accent-600);
+  --color-accent-700: var(--accent-700);
 }
 
 @layer base {
-	button:not(:disabled),
-	[role='button']:not(:disabled) {
-		cursor: pointer;
-	}
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
 
-	:root {
-		color-scheme: light;
-		--accent-50: oklch(97% 0.02 26);
-		--accent-100: oklch(93% 0.05 26);
-		--accent-400: oklch(75% 0.15 26);
-		--accent-500: oklch(69% 0.17 26);
-		--accent-600: oklch(60% 0.17 26);
-		--accent-700: oklch(50% 0.16 26);
-	}
+  :root {
+    color-scheme: light;
+    --accent-50: oklch(97% 0.02 26);
+    --accent-100: oklch(93% 0.05 26);
+    --accent-400: oklch(75% 0.15 26);
+    --accent-500: oklch(69% 0.17 26);
+    --accent-600: oklch(60% 0.17 26);
+    --accent-700: oklch(50% 0.16 26);
+  }
 
-	:root.dark {
-		color-scheme: dark;
-	}
+  :root.dark {
+    color-scheme: dark;
+  }
 
-	body {
-		margin: 0;
-	}
+  body {
+    margin: 0;
+  }
 
-	/* App-wide, not just mobile: pinch-zoom/double-tap-zoom on touch devices
-	   and ctrl+scroll/trackpad-pinch zoom on desktop (blocked in +layout.svelte)
+  /* App-wide, not just mobile: pinch-zoom/double-tap-zoom on touch devices
+	   and ctrl+scroll/trackpad-pinch zoom on desktop (blocked in Layout.tsx)
 	   both fight the fixed layout, this is a native-feeling app, not a page. */
-	html {
-		touch-action: pan-x pan-y;
-	}
+  html {
+    touch-action: pan-x pan-y;
+  }
 
-	/* This is a native-feeling app, not a document: text selection is only
+  /* This is a native-feeling app, not a document: text selection is only
 	   meaningful on the title/description fields in RecordingDetail (both real
 	   <input>s), everywhere else (cards, sidebar, buttons) selecting on a
 	   long-press/drag was just an accidental side effect, not a feature.
@@ -63,28 +63,28 @@
 	   menu (share/save-image style callout) from firing around the same ~500ms
 	   mark as RecordingCard's own custom hold-to-select gesture and cancelling
 	   it via pointercancel before that timer gets a chance to fire. */
-	body {
-		-webkit-user-select: none;
-		user-select: none;
-		-webkit-touch-callout: none;
-	}
-	input,
-	textarea,
-	[contenteditable] {
-		-webkit-user-select: text;
-		user-select: text;
-	}
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  input,
+  textarea,
+  [contenteditable] {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 
-	::selection {
-		background-color: color-mix(in oklch, var(--accent-500) 40%, transparent);
-	}
+  ::selection {
+    background-color: color-mix(in oklch, var(--accent-500) 40%, transparent);
+  }
 }
 
 /* Hides the native scrollbar where a custom Scrubber replaces it, Tailwind has no utility for this. */
 .no-native-scrollbar {
-	scrollbar-width: none;
-	-ms-overflow-style: none;
-	/* Tried overflow-anchor:none here (2026-07-31) to fix Scrubber.svelte's
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  /* Tried overflow-anchor:none here (2026-07-31) to fix Scrubber.tsx's
 	   thumb vibrating mid-list: VirtualTimeline sizes its spacer divs from
 	   *estimated* row heights, real ones drift a few px, and Chromium's
 	   scroll anchoring "corrects" scrollTop to compensate whenever that
@@ -93,10 +93,10 @@
 	   ordinary scrolling generally, disabling it just moved the visible
 	   jank from "the scrubber thumb vibrates" to "the whole list jumps",
 	   confirmed by real testing, reverted. Fixed at the actual source
-	   instead, see Scrubber.svelte's syncFromScrollEl/ResizeObserver. */
+	   instead, see Scrubber.tsx's syncFromScrollEl/ResizeObserver. */
 }
 .no-native-scrollbar::-webkit-scrollbar {
-	display: none;
+  display: none;
 }
 
 /* For a scroll container that should actually show a thumb (unlike
@@ -105,24 +105,24 @@
    flat, no-decoration design language. Shared, not one-off: apply to any
    scrollable element that wants this instead of the plain default. */
 .accent-scrollbar {
-	scrollbar-width: thin;
-	scrollbar-color: var(--accent-500) transparent;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-500) transparent;
 }
 .accent-scrollbar::-webkit-scrollbar {
-	width: 6px;
-	height: 6px;
+  width: 6px;
+  height: 6px;
 }
 .accent-scrollbar::-webkit-scrollbar-track {
-	background: transparent;
+  background: transparent;
 }
 .accent-scrollbar::-webkit-scrollbar-thumb {
-	background-color: var(--accent-500);
-	border-radius: 999px;
+  background-color: var(--accent-500);
+  border-radius: 999px;
 }
 .accent-scrollbar::-webkit-scrollbar-button {
-	display: none;
-	height: 0;
-	width: 0;
+  display: none;
+  height: 0;
+  width: 0;
 }
 
 /* App-wide on mobile (matches Tailwind's md breakpoint, same one used for the
@@ -132,43 +132,43 @@
    .no-native-scrollbar above. Desktop keeps real scrollbars, mouse users
    expect them. */
 @media (max-width: 767px) {
-	* {
-		scrollbar-width: none;
-		-ms-overflow-style: none;
-	}
-	*::-webkit-scrollbar {
-		display: none;
-	}
+  * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  *::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @utility form-input {
-	@apply flex w-full items-center rounded-lg bg-gray-100 px-3.5 py-2.5 text-sm text-gray-900 outline-none ring-1 ring-gray-200 transition focus-within:ring-2 focus-within:ring-accent-500 dark:bg-white/5 dark:text-gray-100 dark:ring-white/10;
+  @apply flex w-full items-center rounded-lg bg-gray-100 px-3.5 py-2.5 text-sm text-gray-900 outline-none ring-1 ring-gray-200 transition focus-within:ring-2 focus-within:ring-accent-500 dark:bg-white/5 dark:text-gray-100 dark:ring-white/10;
 }
 
 @utility form-label {
-	@apply text-sm font-medium text-gray-500 dark:text-gray-400;
+  @apply text-sm font-medium text-gray-500 dark:text-gray-400;
 }
 
 @utility card {
-	@apply rounded-xl border border-gray-200 bg-white dark:border-white/10 dark:bg-neutral-900;
+  @apply rounded-xl border border-gray-200 bg-white dark:border-white/10 dark:bg-neutral-900;
 }
 
 @utility font-wordmark {
-	font-family: 'Rubik', sans-serif;
+  font-family: "Rubik", sans-serif;
 }
 
 /* The logo art is a black-on-transparent silhouette (design/logo black and
    transparent.png) masked with the accent color, so it recolors at runtime
    with the rest of the app instead of being a fixed-color raster. */
 @utility logo-mark {
-	display: inline-block;
-	background-color: var(--accent-500);
-	mask-image: url('/logo-mask.png');
-	-webkit-mask-image: url('/logo-mask.png');
-	mask-size: contain;
-	-webkit-mask-size: contain;
-	mask-repeat: no-repeat;
-	-webkit-mask-repeat: no-repeat;
-	mask-position: center;
-	-webkit-mask-position: center;
+  display: inline-block;
+  background-color: var(--accent-500);
+  mask-image: url("/logo-mask.png");
+  -webkit-mask-image: url("/logo-mask.png");
+  mask-size: contain;
+  -webkit-mask-size: contain;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+  mask-position: center;
+  -webkit-mask-position: center;
 }

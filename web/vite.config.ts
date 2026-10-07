@@ -1,27 +1,14 @@
-import tailwindcss from '@tailwindcss/vite';
-import adapter from '@sveltejs/adapter-static';
-import { sveltekit } from '@sveltejs/kit/vite';
-import { defineConfig } from 'vite';
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
 
 export default defineConfig({
-	plugins: [
-		tailwindcss(),
-		sveltekit({
-			compilerOptions: {
-				// Force runes mode for the project, except for libraries. Can be removed in svelte 6.
-				runes: ({ filename }) =>
-					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
-			},
-
-			// static build, served by the Bun server in prod and wrapped as-is by Capacitor on mobile
-			adapter: adapter({
-				fallback: 'index.html'
-			})
-		})
-	],
-	server: {
-		proxy: {
-			'/api': 'http://localhost:7245'
-		}
-	}
+  plugins: [tailwindcss(), react()],
+  publicDir: "static",
+  resolve: {
+    alias: { $lib: fileURLToPath(new URL("./src/lib", import.meta.url)) },
+  },
+  build: { outDir: "build", emptyOutDir: true },
+  server: { proxy: { "/api": "http://localhost:7245" } },
 });

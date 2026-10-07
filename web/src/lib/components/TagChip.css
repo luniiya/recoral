@@ -1,0 +1,21 @@
+/* Gradient/solid border with a genuinely transparent center: a real CSS
+	   border can't take a gradient (and border-image ignores border-radius),
+	   so this paints the ring on a ::before, sized down by `padding`, then
+	   XORs out its own content-box to leave only the ring-width frame. */
+.tag-chip.rc-1slvtld::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: var(--chip-ring-width, 1.5px);
+  background: var(--chip-ring);
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
