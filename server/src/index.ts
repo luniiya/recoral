@@ -39,6 +39,7 @@ import {
 	updateRecording,
 	userStorageBytes
 } from "./recordings";
+import { contentDisposition, EXPORT_MIME_TYPE, exportAudioAsM4a, exportFilename } from "./audioExport";
 import { buildExportArchive, getExportStats } from "./dataExport";
 import { getRecoralImportJob, startRecoralImport } from "./recoralImport";
 import { subscribe as subscribeToEvents } from "./realtime";
@@ -735,6 +736,27 @@ const server = Bun.serve({
 			if (!audio) return new Response(null, { status: 404 });
 
 			return new Response(Bun.file(audio.path), { headers: { "Content-Type": audio.mimeType } });
+		},
+
+		// Download/share always hands out one consistent format (.m4a), see
+		// audioExport.ts; /audio above stays the untouched original for playback.
+		"/api/recordings/:id/export": async (req) => {
+			const user = userFromRequest(req);
+			if (!user) return new Response(null, { status: 401 });
+
+			const audio = getAudioFile(user.id, req.params.id);
+			if (!audio) return new Response(null, { status: 404 });
+
+			try {
+				const bytes = await exportAudioAsM4a(audio.path, audio.mimeType);
+				const filename = exportFilename(new URL(req.url).searchParams.get("name"));
+				return new Response(bytes, {
+					headers: { "Content-Type": EXPORT_MIME_TYPE, "Content-Disposition": contentDisposition(filename) }
+				});
+			} catch (err) {
+				console.error(`[export] Failed to convert recording ${req.params.id}:`, err);
+				return Response.json({ error: "Failed to convert recording" }, { status: 500 });
+			}
 		},
 
 		"/api/recordings/:id/transcribe": {

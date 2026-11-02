@@ -128,6 +128,51 @@ function audioUrl(id: string) {
     ? api.url(`${path}?token=${encodeURIComponent(api.token)}`)
     : api.url(path);
 }
+// Download/share always go through the server's /export route, which hands
+// back one consistent format (.m4a) whatever the recording was stored as
+// (.webm from a browser, .m4a from Android, .mp3/etc from imports), named
+// after the recording's display title via Content-Disposition.
+function exportPath(id: string, name: string) {
+  return `/api/recordings/${id}/export?name=${encodeURIComponent(name)}`;
+}
+function exportUrl(id: string, name: string) {
+  const path = exportPath(id, name);
+  return api.token
+    ? api.url(`${path}&token=${encodeURIComponent(api.token)}`)
+    : api.url(path);
+}
+// Native only: fetches the .m4a export into the app's cache directory under
+// the recording's real name, so whoever it's shared with gets
+// "My title.m4a", not an internal "downloaded-<uuid>.webm".
+async function exportForShare(id: string, name: string): Promise<string> {
+  const res = await api.fetch(exportPath(id, name));
+  if (!res.ok) throw new Error("Failed to export recording");
+  const base64 = await blobToBase64(await res.blob());
+  const { uri } = await Filesystem.writeFile({
+    path: `share/${name.replace(/[\\/:*?"<>|]/g, "_")}.m4a`,
+    data: base64,
+    directory: Directory.Cache,
+    recursive: true,
+  });
+  return uri;
+}
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () =>
+      resolve((reader.result as string).split(",")[1] ?? "");
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+// `audio/mp4` is audio-only MPEG-4/AAC content, conventionally `.m4a`, and
+// `audio/mpeg` is `.mp3`; the raw MIME subtype is wrong for both.
+function extensionForMime(mimeType: string, fallback: string) {
+  const subtype = mimeType.split("/")[1]?.split(";")[0];
+  if (subtype === "mp4" || subtype === "x-m4a") return "m4a";
+  if (subtype === "mpeg") return "mp3";
+  return subtype || fallback;
+}
 // The actual on-device file path for a recording, if it has one (still
 // pending upload, or synced-with-local-copy, or explicitly downloaded).
 // Native only, used for sharing an actual file rather than a URL (which
@@ -150,14 +195,8 @@ async function downloadForOffline(id: string): Promise<void> {
   const res = await api.fetch(`/api/recordings/${id}/audio`);
   if (!res.ok) throw new Error("Failed to download recording");
   const blob = await res.blob();
-  const base64 = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () =>
-      resolve((reader.result as string).split(",")[1] ?? "");
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-  const ext = blob.type.split("/")[1]?.split(";")[0] || "bin";
+  const base64 = await blobToBase64(blob);
+  const ext = extensionForMime(blob.type, "bin");
   const { uri } = await Filesystem.writeFile({
     path: `recordings/downloaded-${id}.${ext}`,
     data: base64,
@@ -262,8 +301,7 @@ async function addRecording(
   // the native side already saved on-device with a `.m4a` name, `.mp4`
   // conventionally implies a video-capable container even though the box
   // format is technically identical.
-  const mimeSubtype = blob.type.split("/")[1]?.split(";")[0];
-  const ext = mimeSubtype === "mp4" ? "m4a" : mimeSubtype || "webm";
+  const ext = extensionForMime(blob.type, "webm");
   const result = await upload(
     blob,
     `recording.${ext}`,
@@ -661,6 +699,8 @@ export const recordingsStore = {
     return loaded.value;
   },
   audioUrl,
+  exportUrl,
+  exportForShare,
   downloadForOffline,
   localFilePath,
   load,

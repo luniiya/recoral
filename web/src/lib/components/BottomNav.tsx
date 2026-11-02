@@ -30,6 +30,9 @@ export default function BottomNav(
           {" "}
           <nav
             className={[
+              // Material 3 navigation bar's pill indicator behind the active tab's
+              // icon, but on the same white/black surface + divider as the top
+              // bar, a tinted bar clashed with everything else on screen.
               "fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-gray-200 bg-white pb-[var(--safe-area-inset-bottom,env(safe-area-inset-bottom))] md:hidden dark:border-white/10 dark:bg-black",
             ]
               .filter(Boolean)
@@ -44,11 +47,11 @@ export default function BottomNav(
                     <Anchor
                       href={item.href}
                       className={[
-                        "flex flex-1 flex-col items-center gap-1 py-2.5 text-xs font-medium\n\t\t\t\t" +
+                        "flex flex-1 flex-col items-center gap-1 pt-3 pb-2.5 text-xs " +
                           textValue(
                             isActive(item.href)
-                              ? "text-accent-600 dark:text-accent-400"
-                              : "text-gray-500 dark:text-gray-400",
+                              ? "font-semibold text-gray-900 dark:text-gray-100"
+                              : "font-medium text-gray-500 dark:text-gray-400",
                           ),
                       ]
                         .filter(Boolean)
@@ -60,6 +63,18 @@ export default function BottomNav(
                       })}
                     >
                       {" "}
+                      <span
+                        className={[
+                          "flex h-8 w-16 items-center justify-center rounded-full transition-colors duration-200 " +
+                            textValue(
+                              isActive(item.href)
+                                ? "bg-accent-500/20 text-accent-700 dark:bg-accent-400/25 dark:text-accent-400"
+                                : "",
+                            ),
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                      >
                       <svg
                         viewBox={"0 0 24 24"}
                         fill={item.stroke ? "none" : "currentColor"}
@@ -67,11 +82,12 @@ export default function BottomNav(
                         strokeWidth={item.stroke ? "1.8" : "0"}
                         strokeLinecap={"round"}
                         strokeLinejoin={"round"}
-                        className={["size-5.5"].filter(Boolean).join(" ")}
+                        className={["size-6"].filter(Boolean).join(" ")}
                       >
                         {" "}
                         <path d={item.path}></path>{" "}
                       </svg>{" "}
+                      </span>{" "}
                       {item.label}{" "}
                     </Anchor>{" "}
                   </>
@@ -81,7 +97,7 @@ export default function BottomNav(
             <Anchor
               href={"/account"}
               className={[
-                "flex flex-1 flex-col items-center gap-1 py-2.5 text-xs font-medium",
+                "flex flex-1 flex-col items-center gap-1 pt-3 pb-2.5 text-xs",
               ]
                 .filter(Boolean)
                 .join(" ")}
@@ -92,10 +108,10 @@ export default function BottomNav(
                   {" "}
                   <span
                     className={[
-                      "rounded-full " +
+                      "flex h-8 w-16 items-center justify-center rounded-full transition-colors duration-200 " +
                         textValue(
                           page.url.pathname === "/account"
-                            ? "ring-2 ring-accent-500"
+                            ? "bg-accent-500/20 dark:bg-accent-400/25"
                             : "",
                         ),
                     ]
@@ -106,7 +122,7 @@ export default function BottomNav(
                     <Avatar
                       name={auth.user.username}
                       avatar={auth.user.avatar}
-                      size={"size-5.5"}
+                      size={"size-6"}
                     />{" "}
                   </span>{" "}
                 </>
@@ -114,8 +130,8 @@ export default function BottomNav(
               <span
                 className={[
                   page.url.pathname === "/account"
-                    ? "text-accent-600 dark:text-accent-400"
-                    : "text-gray-500 dark:text-gray-400",
+                    ? "font-semibold text-gray-900 dark:text-gray-100"
+                    : "font-medium text-gray-500 dark:text-gray-400",
                 ]
                   .filter(Boolean)
                   .join(" ")}

@@ -273,10 +273,22 @@ export default function AudioPlayer(
     let bufferedPct = derived(() =>
       duration.value ? (buffered.value / duration.value) * 100 : 0,
     );
+    // The inactive segment only spans from the handle to the end (Material 3
+    // Expressive's split track), so the buffered stop has to be re-expressed
+    // relative to that segment rather than the whole track.
+    let bufferedInSegmentPct = derived(() =>
+      playedPct.value >= 100
+        ? 0
+        : Math.max(
+            0,
+            ((bufferedPct.value - playedPct.value) / (100 - playedPct.value)) *
+              100,
+          ),
+    );
     let seekTrackBackground = derived(
       () => `linear-gradient(to right,
-			rgba(107,114,128,0.55) 0%, rgba(107,114,128,0.55) ${bufferedPct.value}%,
-			rgba(107,114,128,0.25) ${bufferedPct.value}%, rgba(107,114,128,0.25) 100%)`,
+			color-mix(in oklch, var(--accent-500) 38%, transparent) 0%, color-mix(in oklch, var(--accent-500) 38%, transparent) ${bufferedInSegmentPct.value}%,
+			color-mix(in oklch, var(--accent-500) 20%, transparent) ${bufferedInSegmentPct.value}%, color-mix(in oklch, var(--accent-500) 20%, transparent) 100%)`,
     );
     function updateBuffered() {
       if (!audioEl.value || audioEl.value.buffered.length === 0) return;
@@ -408,7 +420,7 @@ export default function AudioPlayer(
               {" "}
               <span
                 className={[
-                  "w-10 shrink-0 text-right text-xs tabular-nums text-gray-400",
+                  "w-10 shrink-0 text-right text-sm tabular-nums text-gray-400",
                   "rc-1kl7uug",
                 ]
                   .filter(Boolean)
@@ -424,16 +436,11 @@ export default function AudioPlayer(
                 aria-valuemax={duration.value || 0}
                 aria-valuenow={currentTime.value}
                 className={[
-                  "seek-track relative h-[0.35rem] min-w-0 flex-1 cursor-pointer touch-none rounded-full",
+                  "seek-track relative h-10 min-w-0 flex-1 cursor-pointer touch-none",
                   "rc-1kl7uug",
                 ]
                   .filter(Boolean)
                   .join(" ")}
-                style={
-                  {
-                    background: seekTrackBackground.value,
-                  } as React.CSSProperties
-                }
                 ref={__scope.ref(14990, (__el) => {
                   trackEl.value = __el ?? undefined;
                 })}
@@ -443,6 +450,49 @@ export default function AudioPlayer(
                 onKeyDown={eventHandler(onTrackKeydown)}
               >
                 {" "}
+                {/*  Material 3 Expressive slider: a thick track split into an
+                               active and an inactive segment by a small gap on either side of
+                               a tall bar handle, outer ends fully rounded, inner ends only
+                               slightly, plus a stop-indicator dot at the very end.  */}{" "}
+                <div
+                  className={[
+                    "pointer-events-none absolute top-1/2 right-0 h-4 -translate-y-1/2 rounded-l-[3px] rounded-r-full",
+                    "rc-1kl7uug",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  style={
+                    {
+                      left: "calc(" + textValue(playedPct.value) + "% + 6px)",
+                      background: seekTrackBackground.value,
+                    } as React.CSSProperties
+                  }
+                ></div>{" "}
+                <div
+                  className={[
+                    "pointer-events-none absolute top-1/2 right-1.5 size-1 -translate-y-1/2 rounded-full bg-accent-500",
+                    "rc-1kl7uug",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                ></div>{" "}
+                <div
+                  className={[
+                    "pointer-events-none absolute top-1/2 left-0 h-4 -translate-y-1/2 rounded-l-full rounded-r-[3px] bg-accent-500 transition-opacity duration-200",
+                    "rc-1kl7uug",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  style={
+                    {
+                      width:
+                        "max(0px, calc(" +
+                        textValue(playedPct.value) +
+                        "% - 6px))",
+                      opacity: waveActive.value ? 0 : 1,
+                    } as React.CSSProperties
+                  }
+                ></div>{" "}
                 <div
                   className={[
                     "pointer-events-none absolute top-1/2 left-0 -translate-y-1/2 overflow-hidden",
@@ -452,7 +502,10 @@ export default function AudioPlayer(
                     .join(" ")}
                   style={
                     {
-                      width: textValue(playedPct.value) + "%",
+                      width:
+                        "max(0px, calc(" +
+                        textValue(playedPct.value) +
+                        "% - 6px))",
                       height: textValue(WAVE_HEIGHT) + "px",
                     } as React.CSSProperties
                   }
@@ -476,26 +529,6 @@ export default function AudioPlayer(
                     }
                   >
                     {" "}
-                    <line
-                      x1={"0"}
-                      y1={WAVE_HEIGHT / 2}
-                      x2={WAVE_WIDTH}
-                      y2={WAVE_HEIGHT / 2}
-                      stroke={"var(--accent-500)"}
-                      strokeWidth={WAVE_STROKE_WIDTH}
-                      strokeLinecap={"round"}
-                      className={[
-                        "transition-opacity duration-200",
-                        "rc-1kl7uug",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                      style={
-                        {
-                          opacity: waveActive.value ? 0 : 1,
-                        } as React.CSSProperties
-                      }
-                    ></line>{" "}
                     <path
                       d={WAVE_PATH}
                       fill={"none"}
@@ -519,7 +552,7 @@ export default function AudioPlayer(
                 </div>{" "}
                 <div
                   className={[
-                    "pointer-events-none absolute top-1/2 size-[0.85rem] -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent-500",
+                    "pointer-events-none absolute top-1/2 h-10 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent-500",
                     "rc-1kl7uug",
                   ]
                     .filter(Boolean)
@@ -533,7 +566,7 @@ export default function AudioPlayer(
               </div>{" "}
               <span
                 className={[
-                  "w-10 shrink-0 text-xs tabular-nums text-gray-400",
+                  "w-10 shrink-0 text-sm tabular-nums text-gray-400",
                   "rc-1kl7uug",
                 ]
                   .filter(Boolean)
@@ -559,7 +592,7 @@ export default function AudioPlayer(
                 {" "}
                 <button
                   className={[
-                    "rounded-full px-2.5 py-1 text-xs font-medium text-gray-500 ring-1 ring-gray-200 transition hover:bg-gray-100 dark:text-gray-400 dark:ring-white/10 dark:hover:bg-white/5",
+                    "rounded-full bg-accent-500/10 px-3 py-1.5 text-xs font-semibold text-accent-700 transition hover:bg-accent-500/20 dark:text-accent-400",
                     "rc-1kl7uug",
                   ]
                     .filter(Boolean)
@@ -573,7 +606,7 @@ export default function AudioPlayer(
               </div>{" "}
               <div
                 className={[
-                  "flex flex-1 items-center justify-center gap-2 md:gap-5",
+                  "flex flex-1 items-center justify-center gap-4 md:gap-8",
                   "rc-1kl7uug",
                 ]
                   .filter(Boolean)
@@ -583,7 +616,7 @@ export default function AudioPlayer(
                 <button
                   aria-label={"Back 10 seconds"}
                   className={[
-                    "flex size-9 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-white/5",
+                    "flex size-11 items-center justify-center rounded-full text-gray-500 transition hover:bg-accent-500/10 dark:text-gray-400",
                     "rc-1kl7uug",
                   ]
                     .filter(Boolean)
@@ -595,8 +628,8 @@ export default function AudioPlayer(
                     viewBox={"0 0 24 24"}
                     fill={"none"}
                     stroke={"currentColor"}
-                    strokeWidth={"1.8"}
-                    className={["size-5", "rc-1kl7uug"]
+                    strokeWidth={"2.2"}
+                    className={["size-6", "rc-1kl7uug"]
                       .filter(Boolean)
                       .join(" ")}
                   >
@@ -612,7 +645,10 @@ export default function AudioPlayer(
                 <button
                   aria-label={playing.value ? "Pause" : "Play"}
                   className={[
-                    "flex size-12 items-center justify-center rounded-full bg-accent-500 text-white transition hover:bg-accent-600",
+                    // Material 3 Expressive shape morph: a full stadium while
+                    // paused, settling into a rounded square while playing.
+                    "flex h-14 w-[4.5rem] items-center justify-center bg-accent-500 text-white transition-[border-radius,background-color] duration-300 hover:bg-accent-600 dark:bg-accent-400 dark:text-gray-950 dark:hover:bg-accent-500 " +
+                      (playing.value ? "rounded-2xl" : "rounded-[1.75rem]"),
                     "rc-1kl7uug",
                   ]
                     .filter(Boolean)
@@ -626,7 +662,7 @@ export default function AudioPlayer(
                       <svg
                         viewBox={"0 0 24 24"}
                         fill={"currentColor"}
-                        className={["size-5", "rc-1kl7uug"]
+                        className={["size-6", "rc-1kl7uug"]
                           .filter(Boolean)
                           .join(" ")}
                       >
@@ -636,7 +672,7 @@ export default function AudioPlayer(
                           y={"5"}
                           width={"4"}
                           height={"14"}
-                          rx={"1"}
+                          rx={"1.5"}
                           className={["rc-1kl7uug"].filter(Boolean).join(" ")}
                         ></rect>{" "}
                         <rect
@@ -644,7 +680,7 @@ export default function AudioPlayer(
                           y={"5"}
                           width={"4"}
                           height={"14"}
-                          rx={"1"}
+                          rx={"1.5"}
                           className={["rc-1kl7uug"].filter(Boolean).join(" ")}
                         ></rect>{" "}
                       </svg>{" "}
@@ -655,7 +691,7 @@ export default function AudioPlayer(
                       <svg
                         viewBox={"0 0 24 24"}
                         fill={"currentColor"}
-                        className={["size-5", "rc-1kl7uug"]
+                        className={["size-6", "rc-1kl7uug"]
                           .filter(Boolean)
                           .join(" ")}
                       >
@@ -671,7 +707,7 @@ export default function AudioPlayer(
                 <button
                   aria-label={"Forward 10 seconds"}
                   className={[
-                    "flex size-9 items-center justify-center rounded-full text-gray-500 transition hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-white/5",
+                    "flex size-11 items-center justify-center rounded-full text-gray-500 transition hover:bg-accent-500/10 dark:text-gray-400",
                     "rc-1kl7uug",
                   ]
                     .filter(Boolean)
@@ -683,8 +719,8 @@ export default function AudioPlayer(
                     viewBox={"0 0 24 24"}
                     fill={"none"}
                     stroke={"currentColor"}
-                    strokeWidth={"1.8"}
-                    className={["size-5", "rc-1kl7uug"]
+                    strokeWidth={"2.2"}
+                    className={["size-6", "rc-1kl7uug"]
                       .filter(Boolean)
                       .join(" ")}
                   >

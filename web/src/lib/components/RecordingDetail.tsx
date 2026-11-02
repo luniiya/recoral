@@ -141,11 +141,13 @@ export default function RecordingDetail(
           .finally(() => (downloading.value = false));
         return;
       }
+      // No `download` attribute: the server's Content-Disposition already
+      // names it "<title>.m4a", and the attribute would override that with
+      // an extensionless name.
       const a = document.createElement("a");
-      a.href = recordingsStore.audioUrl(recording.value.id);
-      a.download = recordingDisplayTitle(recording.value).replace(
-        /[\\/:*?"<>|]/g,
-        "_",
+      a.href = recordingsStore.exportUrl(
+        recording.value.id,
+        recordingDisplayTitle(recording.value),
       );
       document.body.appendChild(a);
       a.click();
@@ -155,12 +157,17 @@ export default function RecordingDetail(
       if (sharing.value) return;
       sharing.value = true;
       try {
-        let filePath = recordingsStore.localFilePath(recording.value.id);
-        if (!filePath) {
-          await recordingsStore.downloadForOffline(recording.value.id);
-          filePath = recordingsStore.localFilePath(recording.value.id);
-        }
-        if (!filePath) return;
+        // Still waiting to upload: there's no server copy to export yet, but
+        // the local file is the native recorder's own .m4a already.
+        const pendingPath = recording.value.id.startsWith("local-")
+          ? recordingsStore.localFilePath(recording.value.id)
+          : null;
+        const filePath =
+          pendingPath ??
+          (await recordingsStore.exportForShare(
+            recording.value.id,
+            recordingDisplayTitle(recording.value),
+          ));
         const { Share } = await import("@capacitor/share");
         await Share.share({
           title: recordingDisplayTitle(recording.value),
