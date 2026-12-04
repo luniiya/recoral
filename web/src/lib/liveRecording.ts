@@ -1,6 +1,12 @@
 import { state } from "$lib/reactivity";
 import { outboxStore } from "./outbox";
-import { RecoralRecorder } from "./nativeRecorder";
+import type { PluginListenerHandle } from "@capacitor/core";
+import {
+  RecoralRecorder,
+  type LiveTranscriptStatus,
+  type TranscriptSegment,
+} from "./nativeRecorder";
+import { liveTranscriptionPreference } from "./liveTranscriptionPreference";
 import { isNativePlatform } from "./platform";
 import { recordingsStore } from "./recordings";
 import { syncStore } from "./sync";
@@ -20,6 +26,13 @@ let lastRecordingId = state<string | null>(null);
 // applied to the recording the moment it actually saves.
 let title = state("");
 let description = state("");
+// On-device live transcription (native only): settled segments in order,
+// plus the current in-progress guess for speech that's still going, which
+// the next event either replaces (another partial) or settles (a final).
+let liveSegments = state<TranscriptSegment[]>([]);
+let livePartial = state("");
+let liveStatus = state<LiveTranscriptStatus | "off">("off");
+let transcriptListeners: PluginListenerHandle[] = [];
 let mediaRecorder: MediaRecorder | null = null;
 let chunks: Blob[] = [];
 let timerHandle: ReturnType<typeof setInterval> | null = null;
@@ -64,10 +77,49 @@ async function startWeb() {
     elapsedSeconds.value = (Date.now() - recordingStart) / 1000;
   }, 200);
 }
+async function subscribeTranscript() {
+  liveSegments.value = [];
+  livePartial.value = "";
+  liveStatus.value = "loading";
+  transcriptListeners = await Promise.all([
+    RecoralRecorder.addListener("liveTranscript", (event) => {
+      if (event.isFinal) {
+        liveSegments.value = [
+          ...liveSegments.value,
+          {
+            text: event.text,
+            startMs: event.startMs,
+            endMs: event.endMs,
+            lang: event.lang,
+          },
+        ];
+        livePartial.value = "";
+      } else {
+        livePartial.value = event.text;
+      }
+    }),
+    RecoralRecorder.addListener("liveTranscriptStatus", (event) => {
+      liveStatus.value = event.status;
+    }),
+  ]);
+}
+function unsubscribeTranscript() {
+  for (const handle of transcriptListeners) void handle.remove();
+  transcriptListeners = [];
+  livePartial.value = "";
+  liveStatus.value = "off";
+}
 async function startNative() {
   title.value = "";
   description.value = "";
-  await RecoralRecorder.startRecording();
+  const liveTranscription = liveTranscriptionPreference.enabled;
+  if (liveTranscription) await subscribeTranscript();
+  try {
+    await RecoralRecorder.startRecording({ liveTranscription });
+  } catch (err) {
+    unsubscribeTranscript();
+    throw err;
+  }
   recordingStart = Date.now();
   isRecording.value = true;
   elapsedSeconds.value = 0;
@@ -100,7 +152,9 @@ async function stopNative() {
   nativeAmplitude.value = 0;
   savingRecording.value = true;
   try {
-    const { uri, duration } = await RecoralRecorder.stopRecording();
+    const { uri, duration, segments, transcript } =
+      await RecoralRecorder.stopRecording();
+    if (segments) liveSegments.value = segments;
     // Local-first: queued to the on-device outbox before any network
     // attempt, so the take is never lost even if the upload below fails
     // or the app gets killed before it finishes. The queued item shows
@@ -113,6 +167,7 @@ async function stopNative() {
       description: description.value,
       durationSeconds: duration / 1000,
       createdAt: new Date().toISOString(),
+      transcript: transcript?.trim() || null,
     });
     lastRecordingId.value = item.localId;
     void syncStore.flush();
@@ -121,6 +176,7 @@ async function stopNative() {
     // panel stuck on "Saving..." forever with no explanation.
     console.error("[liveRecording] Failed to queue native recording:", err);
   } finally {
+    unsubscribeTranscript();
     savingRecording.value = false;
   }
 }
@@ -165,6 +221,15 @@ export const liveRecordingStore = {
   },
   get description() {
     return description.value;
+  },
+  get liveSegments() {
+    return liveSegments.value;
+  },
+  get livePartial() {
+    return livePartial.value;
+  },
+  get liveStatus() {
+    return liveStatus.value;
   },
   start,
   stop,

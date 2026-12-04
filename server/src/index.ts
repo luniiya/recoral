@@ -525,6 +525,9 @@ const server = Bun.serve({
 					const title = form.get("title");
 					const description = form.get("description");
 					const durationSeconds = Number(form.get("durationSeconds") ?? 0);
+					// Mobile transcribes on-device while recording; when it sends that
+					// along, it's stored as the transcript and the server queue skips it.
+					const transcript = form.get("transcript");
 
 					if (!(file instanceof File)) return Response.json({ error: "A file is required" }, { status: 400 });
 
@@ -535,7 +538,8 @@ const server = Bun.serve({
 						title: typeof title === "string" ? title.trim() : "",
 						description: typeof description === "string" ? description.trim() : undefined,
 						file,
-						durationSeconds
+						durationSeconds,
+						transcript: typeof transcript === "string" && transcript.trim() ? transcript.trim() : null
 					});
 					if (!recording.transcript) {
 						enqueueTranscription(recording.id);

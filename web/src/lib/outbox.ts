@@ -14,6 +14,10 @@ export interface PendingRecording {
   description: string;
   durationSeconds: number;
   createdAt: string;
+  // Produced on-device while recording (live transcription), sent along
+  // with the upload so the server doesn't need to transcribe it again.
+  // Optional: items queued before this existed don't have it.
+  transcript?: string | null;
 }
 const PENDING_KEY = "recoral_outbox";
 const LOCAL_FILES_KEY = "recoral_local_files";

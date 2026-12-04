@@ -1,4 +1,4 @@
-import { registerPlugin } from "@capacitor/core";
+import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
 // Hand-written custom native plugin (mobile/android/.../recorder/), not an
 // installed package: no drop-in Capacitor audio recorder plugin actually
 // implements a real Android foreground service, which is the one thing that
@@ -9,10 +9,28 @@ export type PermissionState =
 export interface StartRecordingOptions {
   bitRate?: number;
   sampleRate?: number;
+  // On-device live transcription (sherpa-onnx + Whisper tiny, fully offline,
+  // see LiveTranscriber.java). Results arrive as "liveTranscript" events.
+  liveTranscription?: boolean;
 }
+export interface TranscriptSegment {
+  text: string;
+  startMs: number;
+  endMs: number;
+  // Whisper's auto-detected language code for this segment, e.g. "en", "fr".
+  lang: string;
+}
+export interface LiveTranscriptEvent extends TranscriptSegment {
+  // false = an in-progress guess for speech that's still going, replaced by
+  // the next event; true = settled, appended to the transcript for good.
+  isFinal: boolean;
+}
+export type LiveTranscriptStatus = "loading" | "ready" | "unavailable";
 export interface StopRecordingResult {
   uri: string;
   duration: number;
+  segments?: TranscriptSegment[];
+  transcript?: string;
 }
 export interface RecordingStatusResult {
   status: "INACTIVE" | "RECORDING" | "PAUSED";
@@ -33,6 +51,14 @@ export interface RecoralRecorderPlugin {
   getCurrentAmplitude(): Promise<AmplitudeResult>;
   checkPermissions(): Promise<PermissionResult>;
   requestPermissions(): Promise<PermissionResult>;
+  addListener(
+    eventName: "liveTranscript",
+    listener: (event: LiveTranscriptEvent) => void,
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "liveTranscriptStatus",
+    listener: (event: { status: LiveTranscriptStatus }) => void,
+  ): Promise<PluginListenerHandle>;
 }
 export const RecoralRecorder =
   registerPlugin<RecoralRecorderPlugin>("RecoralRecorder");

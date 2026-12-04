@@ -38,6 +38,7 @@
     --accent-500: oklch(69% 0.17 26);
     --accent-600: oklch(60% 0.17 26);
     --accent-700: oklch(50% 0.16 26);
+    --accent-logo: #e2664a;
   }
 
   :root.dark {
@@ -162,7 +163,8 @@
    with the rest of the app instead of being a fixed-color raster. */
 @utility logo-mark {
   display: inline-block;
-  background-color: var(--accent-500);
+  /* sRGB copy of accent-500, see applyAccentHue in accent.ts */
+  background-color: var(--accent-logo, var(--accent-500));
   mask-image: url("/logo-mask.png");
   -webkit-mask-image: url("/logo-mask.png");
   mask-size: contain;

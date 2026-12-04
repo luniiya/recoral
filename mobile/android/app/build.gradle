@@ -17,6 +17,38 @@ if (hasKeystoreProperties) {
 def hasEnvKeystore = System.getenv('RELEASE_KEYSTORE_PATH') != null
 def hasReleaseSigning = hasKeystoreProperties || hasEnvKeystore
 
+
+// On-device live transcription (sherpa-onnx + multilingual Whisper tiny +
+// Silero VAD). None of this is committed (~150MB), it's fetched from the
+// official sherpa-onnx GitHub releases the first time Gradle configures the
+// project, locally and in CI alike. Done at configure time, not as a task,
+// since the AAR has to exist before dependency resolution even starts.
+def sherpaVersion = '2.0.3'
+def sherpaAar = file("libs/sherpa-onnx-${sherpaVersion}.aar")
+def asrDir = file('src/main/assets/asr')
+def whisperDir = new File(asrDir, 'whisper-tiny')
+def fetchFile = { String url, File dest ->
+    if (dest.exists() && dest.length() > 0) return
+    dest.parentFile.mkdirs()
+    logger.lifecycle("recoral: downloading ${url}")
+    def tmp = new File(dest.path + '.part')
+    new URL(url).withInputStream { input -> tmp.withOutputStream { out -> out << input } }
+    tmp.renameTo(dest)
+}
+fetchFile("https://github.com/k2-fsa/sherpa-onnx/releases/download/v${sherpaVersion}/sherpa-onnx-${sherpaVersion}.aar", sherpaAar)
+fetchFile('https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx', new File(asrDir, 'silero_vad.onnx'))
+if (!new File(whisperDir, 'tiny-tokens.txt').exists()) {
+    def archive = new File(buildDir, 'asr/sherpa-onnx-whisper-tiny.tar.bz2')
+    fetchFile('https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2', archive)
+    whisperDir.mkdirs()
+    // Only the int8 weights + tokens ship in the APK, the fp32 copies in the
+    // same archive would double the size for no real accuracy gain here.
+    ant.untar(src: archive, dest: whisperDir, compression: 'bzip2') {
+        patternset { include(name: '**/tiny-encoder.int8.onnx'); include(name: '**/tiny-decoder.int8.onnx'); include(name: '**/tiny-tokens.txt') }
+        mapper(type: 'flatten')
+    }
+}
+
 android {
     namespace = "com.recoral.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -27,9 +59,14 @@ android {
         versionCode 5
         versionName "0.4.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        // arm64 for real phones, x86_64 for the emulator. Dropping 32-bit ABIs
+        // keeps sherpa-onnx's native libs from adding ~40MB more to the APK.
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            // Models are memory-mapped by sherpa-onnx, compressing them only costs load time.
+            noCompress 'onnx'
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
@@ -67,6 +104,7 @@ repositories {
 
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation files("libs/sherpa-onnx-${sherpaVersion}.aar")
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"

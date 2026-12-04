@@ -79,8 +79,8 @@ function pendingAsRecordings(): DisplayRecording[] {
     description: p.description,
     createdAt: p.createdAt,
     durationSeconds: p.durationSeconds,
-    transcript: null,
-    transcriptStatus: "none",
+    transcript: p.transcript ?? null,
+    transcriptStatus: p.transcript ? "done" : "none",
     favorite: false,
     archivedAt: null,
     trashedAt: null,
@@ -242,12 +242,14 @@ async function upload(
   title: string,
   durationSeconds: number,
   description?: string,
+  transcript?: string | null,
 ) {
   const form = new FormData();
   form.append("file", file, filename);
   form.append("title", title);
   form.append("durationSeconds", String(durationSeconds));
   if (description) form.append("description", description);
+  if (transcript) form.append("transcript", transcript);
   lastDuplicate.value = null;
   const res = await api.fetch("/api/recordings", {
     method: "POST",
@@ -291,6 +293,7 @@ async function addRecording(
   title: string,
   durationSeconds: number,
   description?: string,
+  transcript?: string | null,
 ): Promise<Recording | null> {
   // Filename extension matters server-side (extensionFor() in recordings.ts
   // prefers it over the blob's own MIME type), so a hardcoded .webm here
@@ -308,6 +311,7 @@ async function addRecording(
     title,
     durationSeconds,
     description,
+    transcript,
   );
   if (result.error) {
     importError.value = result.error;

@@ -33,6 +33,9 @@
 
         try {
           var hue = localStorage.getItem("recoral-accent-hue");
+          var logoHex = localStorage.getItem("recoral-accent-logo");
+          if (logoHex !== null)
+            document.documentElement.style.setProperty("--accent-logo", logoHex);
           if (hue !== null) {
             var steps = {
               50: [97, 0.02],

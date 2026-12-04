@@ -8,6 +8,7 @@ const STEPS: Record<string, [lightness: number, chroma: number]> = {
   "700": [50, 0.16],
 };
 const CACHE_KEY = "recoral-accent-hue";
+const LOGO_CACHE_KEY = "recoral-accent-logo";
 export const ACCENT_PRESETS: {
   name: string;
   hue: number;
@@ -28,13 +29,27 @@ export function applyAccentHue(hue: number) {
   }
   const [l500, c500] = STEPS["500"];
   currentAccentHex = oklchToHex(l500, c500, hue);
+  // The logo is a CSS mask (.logo-mark), and Android WebView (124, tested
+  // on the emulator) paints a masked element's wide-gamut oklch() color
+  // wrong: red/green came out right but blue didn't, so a gold accent drew
+  // as lilac while every unmasked accent surface was fine. A plain sRGB hex
+  // renders correctly, so the logo gets its own hex copy of accent-500.
+  root.style.setProperty("--accent-logo", currentAccentHex);
 }
 // Remembers the last known "correct" hue (a user's own color, or the admin's
 // pinned login-page default) so the next page load can apply it in app.html
 // before hydration, instead of flashing a random or default color first.
 export function cacheAccentHue(hue: number | null) {
-  if (hue === null) localStorage.removeItem(CACHE_KEY);
-  else localStorage.setItem(CACHE_KEY, String(hue));
+  if (hue === null) {
+    localStorage.removeItem(CACHE_KEY);
+    localStorage.removeItem(LOGO_CACHE_KEY);
+  } else {
+    localStorage.setItem(CACHE_KEY, String(hue));
+    // index.html can't run oklchToHex before the bundle loads, so the
+    // logo's sRGB copy (see applyAccentHue) is cached precomputed.
+    const [l500, c500] = STEPS["500"];
+    localStorage.setItem(LOGO_CACHE_KEY, oklchToHex(l500, c500, hue));
+  }
 }
 export function readCachedAccentHue(): number | null {
   const raw = localStorage.getItem(CACHE_KEY);

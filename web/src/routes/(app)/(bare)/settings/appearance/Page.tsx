@@ -7,6 +7,8 @@ import Toggle from "$lib/components/Toggle";
 import { systemAccentStore } from "$lib/systemAccent";
 import { themeStore, type ThemePreference } from "$lib/theme";
 import { vimPreference } from "$lib/vimPreference";
+import { liveTranscriptionPreference } from "$lib/liveTranscriptionPreference";
+import { isNativePlatform } from "$lib/platform";
 import { wavySeekStore } from "$lib/wavySeek";
 export type AppearancePageHandle = {};
 export default function AppearancePage(
@@ -261,6 +263,26 @@ export default function AppearancePage(
                     onchange={(checked) => vimPreference.set(checked)}
                   />{" "}
                 </div>{" "}
+                {isNativePlatform() ? (
+                  <div className="flex items-center justify-between gap-4 border-t border-gray-100 pt-5 dark:border-white/10">
+                    <div>
+                      <p className="text-sm text-gray-900 dark:text-gray-100">
+                        {"Live transcription"}
+                      </p>
+                      <p className="text-sm text-gray-500 dark:text-gray-400">
+                        {
+                          "Show text as you speak while recording. Runs entirely on this phone, works offline, in English and most other languages."
+                        }
+                      </p>
+                    </div>
+                    <Toggle
+                      checked={liveTranscriptionPreference.enabled}
+                      onchange={(checked) =>
+                        liveTranscriptionPreference.set(checked)
+                      }
+                    />
+                  </div>
+                ) : null}
               </div>{" "}
               {error.value ? (
                 <>

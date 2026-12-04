@@ -1,7 +1,9 @@
 /* @refresh reset */
 import React from "react";
-import { prop, useComponent, eventHandler, Input } from "$lib/reactivity";
+import { prop, useComponent, eventHandler, Input, state } from "$lib/reactivity";
 import { liveRecordingStore } from "$lib/liveRecording";
+import LiveTranscript from "./LiveTranscript";
+import Tabs from "./Tabs";
 import LiveWaveform from "./LiveWaveform";
 import StatusBarSpacer from "./StatusBarSpacer";
 interface Props {
@@ -33,6 +35,7 @@ export default function LiveRecordingPanel(
       ),
       saving = prop<Props["saving"]>(__props, "saving", undefined, false),
       onStop = prop<Props["onStop"]>(__props, "onStop", undefined, false);
+    let liveTab = state<"audio" | "transcription">("audio");
     function formatDuration(totalSeconds: number) {
       const minutes = Math.floor(totalSeconds / 60);
       const seconds = Math.floor(totalSeconds % 60);
@@ -107,7 +110,10 @@ export default function LiveRecordingPanel(
             ) : null}{" "}
             <div
               className={[
-                "mx-5 my-4 flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-hidden rounded-2xl bg-accent-50 dark:bg-accent-500/10",
+                "mx-5 my-4 flex min-h-0 flex-1 flex-col items-center gap-4 overflow-hidden rounded-2xl bg-accent-50 dark:bg-accent-500/10",
+                !saving.value && liveRecordingStore.liveStatus !== "off"
+                  ? "justify-between"
+                  : "justify-center",
               ]
                 .filter(Boolean)
                 .join(" ")}
@@ -131,6 +137,38 @@ export default function LiveRecordingPanel(
                   >
                     {"Saving…"}
                   </p>{" "}
+                </>
+              ) : liveRecordingStore.liveStatus !== "off" ? (
+                <>
+                  {/* Same Audio / Transcription split as a saved recording's
+                      detail panel (RecordingDetail), switcher at the bottom. */}
+                  {liveTab.value === "audio" ? (
+                    <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-4">
+                      <LiveWaveform
+                        stream={stream.value}
+                        amplitude={amplitude.value}
+                      />
+                      <p className="text-sm text-gray-500 dark:text-gray-400">
+                        {"Recording…"}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex min-h-0 w-full flex-1 flex-col pt-5">
+                      <LiveTranscript />
+                    </div>
+                  )}
+                  <div className="shrink-0 pb-5">
+                    <Tabs
+                      tabs={[
+                        { value: "audio", label: "Audio" },
+                        { value: "transcription", label: "Transcription" },
+                      ]}
+                      active={liveTab.value}
+                      onselect={(value) =>
+                        (liveTab.value = value as "audio" | "transcription")
+                      }
+                    />
+                  </div>
                 </>
               ) : (
                 <>

@@ -24,6 +24,7 @@ async function flush() {
           item.title,
           item.durationSeconds,
           item.description,
+          item.transcript,
         );
         if (!recording) {
           // A 409 (content hash already matches something on the server)

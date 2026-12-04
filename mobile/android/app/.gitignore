@@ -1,2 +1,6 @@
 /build/*
 !/build/.npmkeep
+# On-device live transcription: sherpa-onnx AAR + Whisper/VAD models are
+# downloaded by build.gradle at configure time (too big for git).
+/libs/sherpa-onnx-*.aar
+/src/main/assets/asr

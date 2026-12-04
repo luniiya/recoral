@@ -6,6 +6,8 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Binder;
@@ -19,14 +21,22 @@ import com.recoral.app.R;
 import java.io.File;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
+import java.util.Collections;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 
-// Owns the MediaRecorder from inside a real foreground service (startForeground +
+// Owns the microphone from inside a real foreground service (startForeground +
 // a persistent notification), which is the actual mechanism that keeps Android from
 // suspending the recording once the app backgrounds or the screen locks. A plain
-// MediaRecorder tied to the Activity/plugin lifecycle (what most drop-in Capacitor
+// recorder tied to the Activity/plugin lifecycle (what most drop-in Capacitor
 // recorder plugins do) does not survive that, and defeats the point.
+//
+// Captures raw PCM with AudioRecord (not MediaRecorder, which never exposes the
+// audio it captures) and tees every buffer to two places: AacFileWriter, which
+// produces the same .m4a/AAC file MediaRecorder used to, and LiveTranscriber, for
+// on-device live transcription. The file is the priority: if transcription can't
+// load or falls behind, recording carries on unaffected.
 public class RecorderService extends Service {
 
     public static final String CHANNEL_ID = "recoral_recording";
@@ -42,15 +52,25 @@ public class RecorderService extends Service {
 
         public final String uri;
         public final long duration;
+        public final List<LiveTranscriber.Segment> segments;
 
-        public StopResult(String uri, long duration) {
+        public StopResult(String uri, long duration, List<LiveTranscriber.Segment> segments) {
             this.uri = uri;
             this.duration = duration;
+            this.segments = segments;
         }
     }
 
     private final IBinder binder = new LocalBinder();
-    private MediaRecorder mediaRecorder;
+    private AudioRecord audioRecord;
+    private AacFileWriter writer;
+    private LiveTranscriber transcriber;
+    private LiveTranscriber.Listener transcriptListener;
+    private Thread captureThread;
+    private volatile boolean capturing = false;
+    private volatile boolean paused = false;
+    private volatile double lastPeak = 0.0;
+    private int captureSampleRate = 44100;
     private File outputFile;
     private RecordingStatus status = RecordingStatus.INACTIVE;
     private long recordingStartTime = 0L;
@@ -87,7 +107,11 @@ public class RecorderService extends Service {
         return START_NOT_STICKY;
     }
 
-    public void startRecording(int bitRate, int sampleRate) throws IOException {
+    public void setTranscriptListener(LiveTranscriber.Listener listener) {
+        this.transcriptListener = listener;
+    }
+
+    public void startRecording(int bitRate, int sampleRate, boolean liveTranscription) throws IOException {
         if (status != RecordingStatus.INACTIVE) {
             throw new IllegalStateException("Recording already in progress.");
         }
@@ -100,13 +124,6 @@ public class RecorderService extends Service {
             startForeground(NOTIFICATION_ID, notification);
         }
 
-        mediaRecorder = new MediaRecorder();
-        mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC);
-        mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-        mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
-        mediaRecorder.setAudioEncodingBitRate(bitRate);
-        mediaRecorder.setAudioSamplingRate(sampleRate);
-
         // Internal app storage (not cache), so a locally-saved-but-not-yet-synced
         // recording survives OS storage pressure until the outbox actually uploads it.
         File outputDirectory = new File(getFilesDir(), "recordings");
@@ -116,16 +133,43 @@ public class RecorderService extends Service {
         }
         String fileName = "recording-" + new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date()) + ".m4a";
         outputFile = new File(outputDirectory, fileName);
-        mediaRecorder.setOutputFile(outputFile.getAbsolutePath());
 
+        captureSampleRate = sampleRate;
+        int minBuffer = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+        if (minBuffer <= 0) {
+            stopForegroundCompat();
+            throw new IOException("Unsupported sample rate " + sampleRate);
+        }
+        int bufferBytes = Math.max(minBuffer * 2, sampleRate / 5 * 2); // >= 200ms
         try {
-            mediaRecorder.prepare();
-            mediaRecorder.start();
-        } catch (IOException | IllegalStateException ex) {
+            //noinspection MissingPermission (RecorderPlugin checks RECORD_AUDIO before starting)
+            audioRecord = new AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, bufferBytes);
+            if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
+                throw new IOException("Microphone could not be opened.");
+            }
+            writer = new AacFileWriter(outputFile, sampleRate, bitRate);
+            audioRecord.startRecording();
+        } catch (IOException | RuntimeException ex) {
             releaseRecorder();
+            deleteOutputFile();
             stopForegroundCompat();
             throw new IOException("Unable to start recording.", ex);
         }
+
+        if (liveTranscription && transcriptListener != null) {
+            transcriber = new LiveTranscriber(getAssets(), transcriptListener);
+            if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                transcriber.setDebugDump(new File(getCacheDir(), "debug-asr-16k.pcm"));
+            }
+            transcriber.start();
+        }
+
+        capturing = true;
+        paused = false;
+        final int readBytes = sampleRate / 10 * 2; // 100ms per read
+        captureThread = new Thread(() -> captureLoop(readBytes), "recoral-capture");
+        captureThread.setPriority(Thread.MAX_PRIORITY);
+        captureThread.start();
 
         recordingStartTime = SystemClock.elapsedRealtime();
         accumulatedPauseDuration = 0;
@@ -134,11 +178,90 @@ public class RecorderService extends Service {
         tickerHandler.post(ticker);
     }
 
+    private void captureLoop(int readBytes) {
+        byte[] buffer = new byte[readBytes];
+        java.io.InputStream debugInput = openDebugInput();
+        while (capturing) {
+            if (paused) {
+                SystemClock.sleep(30);
+                continue;
+            }
+            AudioRecord record = audioRecord;
+            if (record == null) break;
+            int n = record.read(buffer, 0, buffer.length);
+            if (n <= 0 || paused || !capturing) continue;
+            if (debugInput != null) n = readDebugInput(debugInput, buffer, n);
+            writer.write(buffer, n);
+            int peak = 0;
+            for (int i = 0; i + 1 < n; i += 2) {
+                int v = Math.abs((short) ((buffer[i] & 0xff) | (buffer[i + 1] << 8)));
+                if (v > peak) peak = v;
+            }
+            lastPeak = Math.min(1.0, peak / 32767.0);
+            LiveTranscriber t = transcriber;
+            if (t != null) t.feedPcm16(buffer, n, captureSampleRate);
+        }
+    }
+
+    // Test hook, debuggable builds only: if files/debug-mic.pcm exists (raw
+    // s16le mono at the capture sample rate), its audio replaces the mic's,
+    // paced by the real mic reads so timing stays real. The Android emulator
+    // can't reliably pass host audio into the guest mic, this is what lets
+    // live transcription be tested there. Release builds never look for it.
+    private java.io.InputStream openDebugInput() {
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) return null;
+        File file = new File(getFilesDir(), "debug-mic.pcm");
+        if (!file.exists()) return null;
+        try {
+            android.util.Log.w("RecoralRecorder", "DEBUG: feeding " + file + " instead of the microphone");
+            return new java.io.BufferedInputStream(new java.io.FileInputStream(file));
+        } catch (IOException ex) {
+            return null;
+        }
+    }
+
+    private int readDebugInput(java.io.InputStream input, byte[] buffer, int n) {
+        try {
+            int got = 0;
+            while (got < n) {
+                int r = input.read(buffer, got, n - got);
+                if (r < 0) break;
+                got += r;
+            }
+            for (int i = got; i < n; i++) buffer[i] = 0; // silence once the file ends
+        } catch (IOException ignored) {}
+        return n;
+    }
+
+    // Stops capture and waits for the capture thread to hand back its last buffer,
+    // so nothing writes to the encoder while it's being finished.
+    private void stopCapture() {
+        capturing = false;
+        if (audioRecord != null) {
+            try {
+                audioRecord.stop();
+            } catch (IllegalStateException ignored) {}
+        }
+        if (captureThread != null) {
+            try {
+                captureThread.join(2000);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            captureThread = null;
+        }
+    }
+
     public void pauseRecording() {
-        if (status != RecordingStatus.RECORDING || mediaRecorder == null) {
+        if (status != RecordingStatus.RECORDING || audioRecord == null) {
             throw new IllegalStateException("No active recording to pause.");
         }
-        mediaRecorder.pause();
+        // Actually releases the mic while paused (stop, not just discard), so the
+        // OS privacy indicator goes away too, same as MediaRecorder.pause() did.
+        paused = true;
+        try {
+            audioRecord.stop();
+        } catch (IllegalStateException ignored) {}
         pauseStartTime = SystemClock.elapsedRealtime();
         status = RecordingStatus.PAUSED;
         tickerHandler.removeCallbacks(ticker);
@@ -146,10 +269,11 @@ public class RecorderService extends Service {
     }
 
     public void resumeRecording() {
-        if (status != RecordingStatus.PAUSED || mediaRecorder == null) {
+        if (status != RecordingStatus.PAUSED || audioRecord == null) {
             throw new IllegalStateException("No paused recording to resume.");
         }
-        mediaRecorder.resume();
+        audioRecord.startRecording();
+        paused = false;
         if (pauseStartTime > 0) {
             accumulatedPauseDuration += SystemClock.elapsedRealtime() - pauseStartTime;
         }
@@ -159,32 +283,42 @@ public class RecorderService extends Service {
     }
 
     public StopResult stopRecording() {
-        if (status == RecordingStatus.INACTIVE || mediaRecorder == null) {
+        if (status == RecordingStatus.INACTIVE || audioRecord == null) {
             throw new IllegalStateException("No active recording to stop.");
         }
-        try {
-            mediaRecorder.stop();
-        } catch (RuntimeException ex) {
+        long duration = calculateDuration();
+        stopCapture();
+        boolean ok = writer.finish();
+        writer = null;
+        // Bounded wait for the last phrase to be transcribed: the file is
+        // already safe on disk at this point, a slow device just gets a
+        // slightly shorter live transcript rather than a stuck stop button.
+        List<LiveTranscriber.Segment> segments = transcriber != null ? transcriber.finish(8000) : Collections.emptyList();
+        transcriber = null;
+        if (!ok) {
             deleteOutputFile();
             releaseRecorder();
             stopForegroundCompat();
             stopSelf();
-            throw ex;
+            throw new IllegalStateException("Recording was too short to save.");
         }
 
-        long duration = calculateDuration();
         String uri = outputFile != null ? Uri.fromFile(outputFile).toString() : "";
         releaseRecorder();
         stopForegroundCompat();
         stopSelf();
-        return new StopResult(uri, duration);
+        return new StopResult(uri, duration, segments);
     }
 
     public void cancelRecording() {
-        if (mediaRecorder != null) {
-            try {
-                mediaRecorder.stop();
-            } catch (RuntimeException ignored) {}
+        stopCapture();
+        if (writer != null) {
+            writer.abort();
+            writer = null;
+        }
+        if (transcriber != null) {
+            transcriber.finish(0);
+            transcriber = null;
         }
         deleteOutputFile();
         releaseRecorder();
@@ -197,15 +331,10 @@ public class RecorderService extends Service {
     }
 
     public double getCurrentAmplitude() {
-        if (mediaRecorder == null || status != RecordingStatus.RECORDING) {
+        if (audioRecord == null || status != RecordingStatus.RECORDING) {
             return 0.0;
         }
-        try {
-            int peak = mediaRecorder.getMaxAmplitude();
-            return Math.max(0.0, Math.min(1.0, peak / 32767.0));
-        } catch (IllegalStateException ex) {
-            return 0.0;
-        }
+        return lastPeak;
     }
 
     private String formatDuration(long millis) {
@@ -225,13 +354,20 @@ public class RecorderService extends Service {
 
     private void releaseRecorder() {
         tickerHandler.removeCallbacks(ticker);
-        if (mediaRecorder != null) {
+        capturing = false;
+        if (audioRecord != null) {
             try {
-                mediaRecorder.reset();
-            } catch (RuntimeException ignored) {}
-            mediaRecorder.release();
+                audioRecord.stop();
+            } catch (IllegalStateException ignored) {}
+            audioRecord.release();
         }
-        mediaRecorder = null;
+        audioRecord = null;
+        if (writer != null) {
+            writer.abort();
+            writer = null;
+        }
+        lastPeak = 0.0;
+        paused = false;
         status = RecordingStatus.INACTIVE;
         recordingStartTime = 0;
         pauseStartTime = 0;
@@ -283,6 +419,11 @@ public class RecorderService extends Service {
 
     @Override
     public void onDestroy() {
+        stopCapture();
+        if (transcriber != null) {
+            transcriber.finish(0);
+            transcriber = null;
+        }
         releaseRecorder();
         super.onDestroy();
     }

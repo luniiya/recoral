@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Build;
 import android.os.IBinder;
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.PluginCall;
@@ -33,6 +34,35 @@ import com.getcapacitor.annotation.PermissionCallback;
 public class RecorderPlugin extends com.getcapacitor.Plugin {
 
     private RecorderService service;
+
+    // Live transcription results, forwarded to JS as they're produced.
+    // "liveTranscript" carries one segment (isFinal=false is an in-progress
+    // guess that the next event for the same speech will replace),
+    // "liveTranscriptStatus" says whether the on-device model is usable.
+    private final LiveTranscriber.Listener transcriptListener = new LiveTranscriber.Listener() {
+        @Override
+        public void onStatus(String status) {
+            JSObject data = new JSObject();
+            data.put("status", status);
+            notifyListeners("liveTranscriptStatus", data);
+        }
+
+        @Override
+        public void onSegment(boolean isFinal, LiveTranscriber.Segment segment) {
+            JSObject data = segmentToJs(segment);
+            data.put("isFinal", isFinal);
+            notifyListeners("liveTranscript", data);
+        }
+    };
+
+    private static JSObject segmentToJs(LiveTranscriber.Segment segment) {
+        JSObject data = new JSObject();
+        data.put("text", segment.text);
+        data.put("startMs", segment.startMs);
+        data.put("endMs", segment.endMs);
+        data.put("lang", segment.lang);
+        return data;
+    }
     private boolean bound = false;
     private PluginCall pendingStartCall;
 
@@ -40,6 +70,7 @@ public class RecorderPlugin extends com.getcapacitor.Plugin {
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder) {
             service = ((RecorderService.LocalBinder) binder).getService();
+            service.setTranscriptListener(transcriptListener);
             bound = true;
             if (pendingStartCall != null) {
                 PluginCall call = pendingStartCall;
@@ -102,7 +133,9 @@ public class RecorderPlugin extends com.getcapacitor.Plugin {
         try {
             int bitRate = call.getInt("bitRate", 192000);
             int sampleRate = call.getInt("sampleRate", 44100);
-            service.startRecording(bitRate, sampleRate);
+            boolean liveTranscription = call.getBoolean("liveTranscription", false);
+            service.setTranscriptListener(transcriptListener);
+            service.startRecording(bitRate, sampleRate, liveTranscription);
             call.resolve();
         } catch (Exception ex) {
             call.reject("Unable to start recording.", ex);
@@ -148,6 +181,15 @@ public class RecorderPlugin extends com.getcapacitor.Plugin {
             JSObject ret = new JSObject();
             ret.put("uri", result.uri);
             ret.put("duration", result.duration);
+            JSArray segments = new JSArray();
+            StringBuilder transcript = new StringBuilder();
+            for (LiveTranscriber.Segment segment : result.segments) {
+                segments.put(segmentToJs(segment));
+                if (transcript.length() > 0) transcript.append(' ');
+                transcript.append(segment.text);
+            }
+            ret.put("segments", segments);
+            ret.put("transcript", transcript.toString());
             call.resolve(ret);
             unbindIfBound();
         } catch (Exception ex) {
