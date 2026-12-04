@@ -53,6 +53,16 @@ export interface RecoralRecorderPlugin {
   getCurrentAmplitude(): Promise<AmplitudeResult>;
   checkPermissions(): Promise<PermissionResult>;
   requestPermissions(): Promise<PermissionResult>;
+  // Retranscribe a saved recording on the phone (FileTranscriber.java).
+  // `path` is a file:// URI of the audio on this device.
+  transcribeFile(options: {
+    path: string;
+  }): Promise<{ transcript: string; segments: TranscriptSegment[] }>;
+  cancelFileTranscription(): Promise<void>;
+  addListener(
+    eventName: "fileTranscriptProgress",
+    listener: (event: { progress: number }) => void,
+  ): Promise<PluginListenerHandle>;
   addListener(
     eventName: "liveTranscript",
     listener: (event: LiveTranscriptEvent) => void,

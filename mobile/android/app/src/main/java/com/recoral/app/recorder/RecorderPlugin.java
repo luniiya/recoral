@@ -170,6 +170,79 @@ public class RecorderPlugin extends com.getcapacitor.Plugin {
         }
     }
 
+    // Retranscribe on the phone: one file job at a time, on its own thread
+    // (it takes about as long as Whisper needs for the whole recording).
+    private final java.util.concurrent.atomic.AtomicBoolean fileJobCancelled = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile boolean fileJobRunning = false;
+
+    @PluginMethod
+    public void transcribeFile(PluginCall call) {
+        String path = call.getString("path");
+        if (path == null || path.isEmpty()) {
+            call.reject("A file path is required.");
+            return;
+        }
+        if (fileJobRunning) {
+            call.reject("Another recording is already being transcribed on this phone.");
+            return;
+        }
+        String filePath = path.startsWith("file:") ? android.net.Uri.parse(path).getPath() : path;
+        java.io.File file = new java.io.File(filePath);
+        if (!file.exists()) {
+            call.reject("The recording's audio isn't on this phone.");
+            return;
+        }
+        fileJobRunning = true;
+        fileJobCancelled.set(false);
+        call.setKeepAlive(false);
+        new Thread(
+            () -> {
+                long[] lastSent = { 0 };
+                try {
+                    java.util.List<LiveTranscriber.Segment> result = FileTranscriber.transcribe(
+                        getContext().getAssets(),
+                        file,
+                        fraction -> {
+                            long now = System.currentTimeMillis();
+                            if (now - lastSent[0] < 250 && fraction < 1.0) return;
+                            lastSent[0] = now;
+                            JSObject data = new JSObject();
+                            data.put("progress", fraction);
+                            notifyListeners("fileTranscriptProgress", data);
+                        },
+                        fileJobCancelled
+                    );
+                    JSObject ret = new JSObject();
+                    JSArray segments = new JSArray();
+                    StringBuilder transcript = new StringBuilder();
+                    for (LiveTranscriber.Segment segment : result) {
+                        segments.put(segmentToJs(segment));
+                        String text = segment.text.trim();
+                        if (text.isEmpty()) continue;
+                        if (transcript.length() > 0) transcript.append(' ');
+                        transcript.append(text);
+                    }
+                    ret.put("segments", segments);
+                    ret.put("transcript", transcript.toString());
+                    call.resolve(ret);
+                } catch (java.io.IOException ex) {
+                    call.reject(ex.getMessage() != null ? ex.getMessage() : "Transcription failed.");
+                } catch (Throwable ex) {
+                    call.reject("Transcription failed.");
+                } finally {
+                    fileJobRunning = false;
+                }
+            },
+            "recoral-file-transcribe"
+        ).start();
+    }
+
+    @PluginMethod
+    public void cancelFileTranscription(PluginCall call) {
+        fileJobCancelled.set(true);
+        call.resolve();
+    }
+
     @PluginMethod
     public void stopRecording(PluginCall call) {
         if (service == null) {

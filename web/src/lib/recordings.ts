@@ -543,6 +543,62 @@ async function refreshOne(id: string) {
   const updated: Recording = await res.json();
   all.value = all.value.map((r) => (r.id === id ? updated : r));
 }
+// "Retranscribe > On this phone": runs the on-device Whisper over the
+// recording's audio file (downloading it first if this phone only has the
+// server copy), then saves the result: into the outbox item for a
+// not-yet-uploaded recording, or to the server otherwise. One at a time,
+// `phoneTranscription` drives the progress shown in the detail panel.
+let phoneTranscription = state<{ id: string; progress: number } | null>(null);
+async function transcribeOnDevice(id: string): Promise<{ error?: string }> {
+  if (phoneTranscription.value) {
+    return { error: "Another recording is already being transcribed" };
+  }
+  const { RecoralRecorder } = await import("./nativeRecorder");
+  phoneTranscription.value = { id, progress: 0 };
+  const listener = await RecoralRecorder.addListener(
+    "fileTranscriptProgress",
+    ({ progress }) => {
+      if (phoneTranscription.value?.id === id)
+        phoneTranscription.value = { id, progress };
+    },
+  );
+  try {
+    let path = localFilePath(id);
+    if (!path) {
+      await downloadForOffline(id);
+      path = localFilePath(id);
+    }
+    if (!path) return { error: "Couldn't get this recording's audio" };
+    const { transcript } = await RecoralRecorder.transcribeFile({ path });
+    const text = transcript.trim();
+    if (!text) return { error: "No speech was found in this recording" };
+    if (isLocalId(id)) {
+      outboxStore.updateMeta(id, { transcript: text });
+      return {};
+    }
+    const res = await api.fetch(`/api/recordings/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ transcript: text }),
+    });
+    if (!res.ok) return { error: "Couldn't save the transcript to the server" };
+    const updated = (await res.json()) as Recording;
+    all.value = all.value.map((r) => (r.id === id ? updated : r));
+    return {};
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { error: message || "Transcription failed" };
+  } finally {
+    void listener.remove();
+    phoneTranscription.value = null;
+  }
+}
+function cancelOnDeviceTranscription() {
+  void import("./nativeRecorder").then(({ RecoralRecorder }) =>
+    RecoralRecorder.cancelFileTranscription(),
+  );
+}
 async function retryTranscription(id: string): Promise<{
   error?: string;
 }> {
@@ -727,6 +783,11 @@ export const recordingsStore = {
   updateDescription,
   refreshOne,
   retryTranscription,
+  transcribeOnDevice,
+  cancelOnDeviceTranscription,
+  get phoneTranscription() {
+    return phoneTranscription.value;
+  },
   toggleRecordingTag,
   toggleFilterTag,
   toggleFilterTagGroup,

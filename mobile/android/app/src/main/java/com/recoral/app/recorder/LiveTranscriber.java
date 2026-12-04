@@ -66,7 +66,11 @@ class LiveTranscriber {
 
     private final AssetManager assets;
     private final Listener listener;
-    private final LinkedBlockingQueue<float[]> queue = new LinkedBlockingQueue<>();
+    // Live: unbounded, the recorder thread must never block on it. File mode
+    // (see forFile): bounded, so decoding a long file waits for Whisper to
+    // catch up instead of holding the whole file in memory.
+    private final LinkedBlockingQueue<float[]> queue;
+    private final boolean live;
     private final CountDownLatch done = new CountDownLatch(1);
     private final List<Segment> finals = new ArrayList<>();
     private Thread worker;
@@ -92,8 +96,21 @@ class LiveTranscriber {
     private java.io.OutputStream debugDump;
 
     LiveTranscriber(AssetManager assets, Listener listener) {
+        this(assets, listener, true);
+    }
+
+    private LiveTranscriber(AssetManager assets, Listener listener, boolean live) {
         this.assets = assets;
         this.listener = listener;
+        this.live = live;
+        this.queue = live ? new LinkedBlockingQueue<>() : new LinkedBlockingQueue<>(16);
+    }
+
+    // Transcribing a whole saved file (FileTranscriber): same VAD + Whisper
+    // pipeline, but no partial results (nobody watches them) and feeding
+    // blocks when the worker is behind.
+    static LiveTranscriber forFile(AssetManager assets, Listener listener) {
+        return new LiveTranscriber(assets, listener, false);
     }
 
     void setDebugDump(java.io.File file) {
@@ -105,8 +122,8 @@ class LiveTranscriber {
     }
 
     void start() {
-        worker = new Thread(this::run, "recoral-live-asr");
-        worker.setPriority(Thread.NORM_PRIORITY - 1);
+        worker = new Thread(this::run, live ? "recoral-live-asr" : "recoral-file-asr");
+        if (live) worker.setPriority(Thread.NORM_PRIORITY - 1);
         worker.start();
     }
 
@@ -119,7 +136,29 @@ class LiveTranscriber {
             short s = (short) ((pcm[2 * i] & 0xff) | (pcm[2 * i + 1] << 8));
             src[i] = s / 32768f;
         }
-        queue.offer(srcRate == ASR_RATE ? src : resample(src, srcRate));
+        float[] chunk = srcRate == ASR_RATE ? src : resample(src, srcRate);
+        if (live) {
+            queue.offer(chunk);
+            return;
+        }
+        putWhileWorkerAlive(chunk);
+    }
+
+    // File mode: waits for room in the queue, but gives up once the worker
+    // has stopped (cancelled, crashed) so the decoder can never hang on it.
+    private void putWhileWorkerAlive(float[] chunk) {
+        try {
+            while (!queue.offer(chunk, 200, TimeUnit.MILLISECONDS)) {
+                if (worker == null || !worker.isAlive()) return;
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    // File mode: stops early, finish() then returns what's done so far.
+    void cancel() {
+        if (worker != null) worker.interrupt();
     }
 
     // Linear-interpolation resampler, stateful across chunks so there's no
@@ -150,8 +189,9 @@ class LiveTranscriber {
     // Flushes whatever speech is still buffered, waits (bounded) for it to be
     // transcribed, frees the models, and returns every final segment.
     List<Segment> finish(long timeoutMs) {
-        queue.offer(FLUSH);
         try {
+            if (live) queue.offer(FLUSH);
+            else putWhileWorkerAlive(FLUSH);
             if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
                 Log.w(TAG, "Timed out waiting for the last segment, returning what's done so far");
                 if (worker != null) worker.interrupt();
@@ -222,7 +262,7 @@ class LiveTranscriber {
             model.setWhisper(whisper);
             model.setTokens("asr/whisper-tiny/tiny-tokens.txt");
             model.setModelType("whisper");
-            model.setNumThreads(2);
+            model.setNumThreads(live ? 2 : 4);
             OfflineRecognizerConfig config = new OfflineRecognizerConfig();
             config.setModelConfig(model);
             recognizer = new OfflineRecognizer(assets, config);
@@ -269,7 +309,7 @@ class LiveTranscriber {
             inSpeech = false;
         }
         // Skip partials when we're falling behind, finals matter more.
-        if (inSpeech && historyEnd - lastPartialAt >= PARTIAL_EVERY && queue.size() < 4) {
+        if (live && inSpeech && historyEnd - lastPartialAt >= PARTIAL_EVERY && queue.size() < 4) {
             lastPartialAt = historyEnd;
             long from = Math.max(speechStart, historyEnd - MAX_PARTIAL);
             float[] samples = sliceHistory(from, historyEnd);

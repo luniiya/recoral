@@ -15,6 +15,7 @@ import type { ExportFormat, Tag } from "@recoral/shared";
 import { fadeInAndPlay, fadeOutAndPause } from "$lib/audioFade";
 import AudioPlayer from "./AudioPlayer";
 import ConfirmDialog from "./ConfirmDialog";
+import Dialog from "./Dialog";
 import ExportFormatDialog from "./ExportFormatDialog";
 import FadeScroll from "./FadeScroll";
 import TagChip from "./TagChip";
@@ -58,11 +59,18 @@ export default function RecordingDetail(
     let hasLocalFile = derived(
       () => !!recordingsStore.localFilePath(recording.value.id),
     );
+    // Progress of "Retranscribe > On this phone" for this recording, if
+    // it's the one being transcribed on the device right now.
+    let phoneJob = derived(() => {
+      const job = recordingsStore.phoneTranscription;
+      return job && job.id === recording.value.id ? job : null;
+    });
     let transcriptBusy = derived(
       () =>
-        !isLocal.value &&
-        (recording.value.transcriptStatus === "pending" ||
-          recording.value.transcriptStatus === "processing"),
+        !!phoneJob.value ||
+        (!isLocal.value &&
+          (recording.value.transcriptStatus === "pending" ||
+            recording.value.transcriptStatus === "processing")),
     );
     let visibleTags = derived(() =>
       computeVisibleTags(recording.value.tagIds, tagsStore.list),
@@ -73,6 +81,9 @@ export default function RecordingDetail(
     let pendingDeleteLocal = state(false);
     let pendingTrash = state(false);
     let pendingRetranscribe = state(false);
+    // On the phone, (re)transcribing asks where: on this device (offline
+    // Whisper) or on the server. "replace" = there's already a transcript.
+    let transcribeChooser = state<"replace" | "new" | null>(null);
     let playbackTime = state(0);
     let playbackPlaying = state(false);
     let playbackEl = state<HTMLAudioElement | undefined>(undefined);
@@ -107,6 +118,24 @@ export default function RecordingDetail(
           if (result.error) transcribeError.value = result.error;
         })
         .finally(() => (retrying.value = false));
+    }
+    function requestTranscription(replacing: boolean) {
+      if (isNativePlatform()) {
+        transcribeChooser.value = replacing ? "replace" : "new";
+        return;
+      }
+      if (replacing) pendingRetranscribe.value = true;
+      else retryTranscription();
+    }
+    function transcribeOnPhone() {
+      transcribeError.value = "";
+      activeTab.value = "transcription";
+      void recordingsStore
+        .transcribeOnDevice(recording.value.id)
+        .then((result) => {
+          if (result.error && result.error !== "Cancelled")
+            transcribeError.value = result.error;
+        });
     }
     async function copyTranscript() {
       if (!recording.value.transcript) return;
@@ -667,6 +696,52 @@ export default function RecordingDetail(
                   onclose={() => (exportPicker.value = null)}
                 />
               ) : null}{" "}
+              {transcribeChooser.value ? (
+                <Dialog
+                  onclose={() => (transcribeChooser.value = null)}
+                  children={() => (
+                    <>
+                      <p className="mb-1 text-sm font-semibold text-gray-900 dark:text-gray-100">
+                        {transcribeChooser.value === "replace"
+                          ? "Retranscribe"
+                          : "Transcribe"}
+                      </p>
+                      <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
+                        {transcribeChooser.value === "replace"
+                          ? "This replaces the current transcript. Where should it run?"
+                          : "Where should it run?"}
+                      </p>
+                      <div className="flex flex-col gap-2">
+                        <button
+                          className="rounded-full bg-accent-500 px-4 py-2 text-sm font-semibold text-white transition hover:bg-accent-600"
+                          onClick={eventHandler(() => {
+                            transcribeChooser.value = null;
+                            transcribeOnPhone();
+                          })}
+                        >
+                          {"On this phone"}
+                        </button>
+                        {!isLocal.value ? (
+                          <button
+                            className="rounded-full px-4 py-2 text-sm font-medium text-gray-700 ring-1 ring-gray-200 transition hover:bg-gray-100 dark:text-gray-200 dark:ring-white/10 dark:hover:bg-white/5"
+                            onClick={eventHandler(() => {
+                              transcribeChooser.value = null;
+                              retryTranscription();
+                            })}
+                          >
+                            {"On the server"}
+                          </button>
+                        ) : null}
+                        <p className="pt-1 text-center text-xs text-gray-400">
+                          {isLocal.value
+                            ? "Not uploaded yet, so only this phone can transcribe it."
+                            : "On this phone works offline, the server is usually more accurate."}
+                        </p>
+                      </div>
+                    </>
+                  )}
+                />
+              ) : null}{" "}
               {pendingRetranscribe.value ? (
                 <>
                   {" "}
@@ -735,6 +810,30 @@ export default function RecordingDetail(
                       />{" "}
                     </div>{" "}
                   </>
+                ) : phoneJob.value ? (
+                  <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-gray-400">
+                    <p>
+                      {phoneJob.value.progress > 0
+                        ? `Transcribing on this phone… ${Math.round(phoneJob.value.progress * 100)}%`
+                        : "Preparing transcription on this phone…"}
+                    </p>
+                    <div className="h-1.5 w-48 overflow-hidden rounded-full bg-black/5 dark:bg-white/10">
+                      <div
+                        className="h-full rounded-full bg-accent-500 transition-[width]"
+                        style={{
+                          width: `${Math.round(phoneJob.value.progress * 100)}%`,
+                        }}
+                      />
+                    </div>
+                    <button
+                      className="rounded-full px-4 py-1.5 text-xs font-semibold text-gray-600 ring-1 ring-gray-200 transition hover:bg-gray-100 dark:text-gray-300 dark:ring-white/10 dark:hover:bg-white/5"
+                      onClick={eventHandler(() =>
+                        recordingsStore.cancelOnDeviceTranscription(),
+                      )}
+                    >
+                      {"Cancel"}
+                    </button>
+                  </div>
                 ) : (
                   <>
                     {recording.value.transcript ? (
@@ -918,7 +1017,9 @@ export default function RecordingDetail(
                                     ]
                                       .filter(Boolean)
                                       .join(" ")}
-                                    onClick={eventHandler(retryTranscription)}
+                                    onClick={eventHandler(() =>
+                                      requestTranscription(false),
+                                    )}
                                   >
                                     {" "}
                                     {retrying.value
@@ -952,7 +1053,7 @@ export default function RecordingDetail(
                                       </p>
                                     </>
                                   ) : null}{" "}
-                                  {!isLocal.value ? (
+                                  {!isLocal.value || isNativePlatform() ? (
                                     <>
                                       {" "}
                                       <button
@@ -962,8 +1063,8 @@ export default function RecordingDetail(
                                         ]
                                           .filter(Boolean)
                                           .join(" ")}
-                                        onClick={eventHandler(
-                                          retryTranscription,
+                                        onClick={eventHandler(() =>
+                                          requestTranscription(false),
                                         )}
                                       >
                                         {" "}
@@ -1001,7 +1102,7 @@ export default function RecordingDetail(
                   {" "}
                   {activeTab.value === "transcription" &&
                   recording.value.transcript &&
-                  !isLocal.value &&
+                  (!isLocal.value || isNativePlatform()) &&
                   !transcriptBusy.value ? (
                     <>
                       {" "}
@@ -1021,7 +1122,7 @@ export default function RecordingDetail(
                           .filter(Boolean)
                           .join(" ")}
                         onClick={eventHandler(
-                          () => (pendingRetranscribe.value = true),
+                          () => requestTranscription(true),
                         )}
                       >
                         {" "}

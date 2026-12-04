@@ -90,7 +90,9 @@ async function remove(localId: string) {
 }
 function updateMeta(
   localId: string,
-  updates: Partial<Pick<PendingRecording, "title" | "description">>,
+  updates: Partial<
+    Pick<PendingRecording, "title" | "description" | "transcript">
+  >,
 ) {
   pending.value = pending.value.map((p) =>
     p.localId === localId ? { ...p, ...updates } : p,

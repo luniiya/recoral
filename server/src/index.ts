@@ -612,9 +612,18 @@ const server = Bun.serve({
 						favorite?: boolean;
 						archived?: boolean;
 						trashed?: boolean;
+						transcript?: string;
 					} = {};
 
 					if (typeof body.title === "string") updates.title = body.title;
+					// A transcript made somewhere else, i.e. on the phone
+					// ("Retranscribe > On this phone"), replaces the current one.
+					if (typeof body.transcript === "string" && body.transcript.trim()) {
+						if (body.transcript.length > 2_000_000) {
+							return Response.json({ error: "Transcript is too long" }, { status: 413 });
+						}
+						updates.transcript = body.transcript.trim();
+					}
 					if (typeof body.description === "string") updates.description = body.description;
 					if (typeof body.favorite === "boolean") updates.favorite = body.favorite;
 					if (typeof body.archived === "boolean") updates.archived = body.archived;

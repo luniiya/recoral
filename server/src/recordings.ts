@@ -280,7 +280,14 @@ export async function createRecording(params: {
 export function updateRecording(
 	userId: string,
 	id: string,
-	updates: { title?: string; description?: string; favorite?: boolean; archived?: boolean; trashed?: boolean }
+	updates: {
+		title?: string;
+		description?: string;
+		favorite?: boolean;
+		archived?: boolean;
+		trashed?: boolean;
+		transcript?: string;
+	}
 ): Recording {
 	const row = getRow(userId, id);
 	if (!row) throw new Error("Recording not found");
@@ -301,6 +308,13 @@ export function updateRecording(
 	if (updates.trashed !== undefined) {
 		db.run("UPDATE recordings SET trashed_at = ? WHERE id = ?", [
 			updates.trashed ? new Date().toISOString() : null,
+			id
+		]);
+	}
+
+	if (updates.transcript !== undefined) {
+		db.run("UPDATE recordings SET transcript = ?, transcript_status = 'done', transcript_attempts = 0 WHERE id = ?", [
+			updates.transcript,
 			id
 		]);
 	}
