@@ -125,6 +125,8 @@ ensureColumn("settings", "require_strong_passwords", "require_strong_passwords I
 // Off by default (email stays optional/"complementary"); an admin can turn
 // this on in /admin to make email mandatory on every signup/account form.
 ensureColumn("settings", "require_email", "require_email INTEGER NOT NULL DEFAULT 0");
+// Format every new recording is converted to on arrival (2026-12-04).
+ensureColumn("settings", "storage_format", "storage_format TEXT NOT NULL DEFAULT 'flac'");
 
 db.run(`
 	CREATE TABLE IF NOT EXISTS recordings (
@@ -145,6 +147,11 @@ db.run(`
 	)
 `);
 ensureColumn("recordings", "transcript_status", "transcript_status TEXT NOT NULL DEFAULT 'none'");
+// How many times the queue has started transcribing this recording since it
+// was last (re)queued on purpose. Counted when a job *starts*, so a job that
+// takes the whole server down with it (and so never gets to write "failed")
+// still counts, see MAX_TRANSCRIPTION_ATTEMPTS in transcription.ts.
+ensureColumn("recordings", "transcript_attempts", "transcript_attempts INTEGER NOT NULL DEFAULT 0");
 // Backfill: rows that already carry a transcript (e.g. from a Takeout import
 // done before this column existed) should read as done, not none.
 db.run("UPDATE recordings SET transcript_status = 'done' WHERE transcript IS NOT NULL AND transcript_status = 'none'");

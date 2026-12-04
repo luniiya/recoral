@@ -1,7 +1,8 @@
-import type { Settings, TranscriptionModel } from "@recoral/shared";
+import type { Settings, StorageFormat, TranscriptionModel } from "@recoral/shared";
 import { db } from "./db";
 
 const TRANSCRIPTION_MODELS: TranscriptionModel[] = ["tiny", "base", "small", "medium", "large"];
+const STORAGE_FORMATS: StorageFormat[] = ["flac", "wav"];
 
 interface SettingsRow {
 	id: number;
@@ -14,6 +15,7 @@ interface SettingsRow {
 	transcription_model: string;
 	require_strong_passwords: number;
 	require_email: number;
+	storage_format: string;
 }
 
 function toSettings(row: SettingsRow): Settings {
@@ -28,7 +30,10 @@ function toSettings(row: SettingsRow): Settings {
 			? (row.transcription_model as TranscriptionModel)
 			: "tiny",
 		requireStrongPasswords: row.require_strong_passwords === 1,
-		requireEmail: row.require_email === 1
+		requireEmail: row.require_email === 1,
+		storageFormat: (STORAGE_FORMATS as string[]).includes(row.storage_format)
+			? (row.storage_format as StorageFormat)
+			: "flac"
 	};
 }
 
@@ -45,7 +50,8 @@ export function getSettings(): Settings {
 				transcriptionEnabled: true,
 				transcriptionModel: "tiny",
 				requireStrongPasswords: true,
-				requireEmail: false
+				requireEmail: false,
+				storageFormat: "flac"
 			};
 }
 
@@ -59,6 +65,7 @@ export function updateSettings(updates: {
 	transcriptionModel?: TranscriptionModel;
 	requireStrongPasswords?: boolean;
 	requireEmail?: boolean;
+	storageFormat?: StorageFormat;
 }): Settings {
 	if (updates.defaultAccentHue !== undefined) {
 		const hue =
@@ -92,6 +99,9 @@ export function updateSettings(updates: {
 	}
 	if (updates.requireEmail !== undefined) {
 		db.run("UPDATE settings SET require_email = ? WHERE id = 1", [updates.requireEmail ? 1 : 0]);
+	}
+	if (updates.storageFormat !== undefined && STORAGE_FORMATS.includes(updates.storageFormat)) {
+		db.run("UPDATE settings SET storage_format = ? WHERE id = 1", [updates.storageFormat]);
 	}
 	return getSettings();
 }

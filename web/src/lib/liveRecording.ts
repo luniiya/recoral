@@ -152,7 +152,7 @@ async function stopNative() {
   nativeAmplitude.value = 0;
   savingRecording.value = true;
   try {
-    const { uri, duration, segments, transcript } =
+    const { uri, duration, segments, transcript, mimeType } =
       await RecoralRecorder.stopRecording();
     if (segments) liveSegments.value = segments;
     // Local-first: queued to the on-device outbox before any network
@@ -162,7 +162,9 @@ async function stopNative() {
     // in), synced.flush() then tries to push it in the background.
     const item = await outboxStore.add({
       filePath: uri,
-      mimeType: "audio/mp4",
+      // Lossless FLAC since 2026-12-04; older native builds (no mimeType
+      // in the result) still record AAC .m4a.
+      mimeType: mimeType ?? "audio/mp4",
       title: title.value,
       description: description.value,
       durationSeconds: duration / 1000,

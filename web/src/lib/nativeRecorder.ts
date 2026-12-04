@@ -31,6 +31,8 @@ export interface StopRecordingResult {
   duration: number;
   segments?: TranscriptSegment[];
   transcript?: string;
+  // "audio/flac" since 2026-12-04, absent from older native builds (AAC).
+  mimeType?: string;
 }
 export interface RecordingStatusResult {
   status: "INACTIVE" | "RECORDING" | "PAUSED";

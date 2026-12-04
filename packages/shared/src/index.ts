@@ -119,6 +119,11 @@ export interface Tag {
 	trashedAt: string | null;
 }
 
+// How the server stores every new recording, see server/src/audioExport.ts.
+export type StorageFormat = "flac" | "wav";
+// What a download can be converted to. "original" = the stored file as-is.
+export type ExportFormat = "original" | "flac" | "wav" | "m4a" | "mp3" | "opus";
+
 export interface Settings {
 	defaultAccentHue: number | null;
 	signupEnabled: boolean;
@@ -129,6 +134,7 @@ export interface Settings {
 	transcriptionModel: TranscriptionModel;
 	requireStrongPasswords: boolean;
 	requireEmail: boolean;
+	storageFormat: StorageFormat;
 }
 
 export interface StorageUsage {

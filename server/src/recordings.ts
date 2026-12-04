@@ -1,5 +1,6 @@
 import type { Recording, TranscriptStatus } from "@recoral/shared";
-import { mkdirSync, unlinkSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { convertAudioFile, formatInfo, isAlreadyFormat } from "./audioExport";
 import { db } from "./db";
 import { broadcast } from "./realtime";
 import { getSettings } from "./settings";
@@ -188,6 +189,43 @@ export function findByHash(userId: string, hash: string): Recording | null {
 	return row ? toRecording(row) : null;
 }
 
+// Writes an incoming recording to disk in the server's storage format (the
+// admin's `storageFormat` setting, FLAC by default), so the whole library is
+// one format no matter what the upload was (phone, browser, Takeout import).
+// The duplicate check hashes the *uploaded* bytes, not the converted file,
+// so re-uploading the same file is still recognized.
+//
+// If ffmpeg can't read the file it's kept as uploaded rather than rejected:
+// a phone's outbox would otherwise retry a rejected upload forever.
+async function storeInLibraryFormat(
+	userDir: string,
+	id: string,
+	uploadExt: string,
+	uploadMimeType: string,
+	buffer: ArrayBuffer
+): Promise<{ path: string; mimeType: string; sizeBytes: number }> {
+	const format = getSettings().storageFormat;
+	const target = formatInfo(format);
+	const finalPath = `${userDir}/${id}.${target.extension}`;
+	if (isAlreadyFormat(`x.${uploadExt}`, uploadMimeType, format)) {
+		await Bun.write(finalPath, buffer);
+		return { path: finalPath, mimeType: target.mimeType, sizeBytes: buffer.byteLength };
+	}
+	const uploadPath = `${userDir}/${id}.upload.${uploadExt}`;
+	await Bun.write(uploadPath, buffer);
+	try {
+		await convertAudioFile(uploadPath, finalPath, format);
+		rmSync(uploadPath, { force: true });
+		return { path: finalPath, mimeType: target.mimeType, sizeBytes: Bun.file(finalPath).size };
+	} catch (err) {
+		console.error(`[storage] Couldn't convert recording ${id} to ${format}, keeping it as uploaded:`, err);
+		rmSync(finalPath, { force: true });
+		const keptPath = `${userDir}/${id}.${uploadExt}`;
+		renameSync(uploadPath, keptPath);
+		return { path: keptPath, mimeType: uploadMimeType, sizeBytes: buffer.byteLength };
+	}
+}
+
 export async function createRecording(params: {
 	userId: string;
 	title: string;
@@ -211,8 +249,7 @@ export async function createRecording(params: {
 	const ext = extensionFor(params.file.type, params.file.name);
 	const userDir = `${RECORDINGS_DIR}/${params.userId}`;
 	mkdirSync(userDir, { recursive: true });
-	const filePath = `${userDir}/${id}.${ext}`;
-	await Bun.write(filePath, buffer);
+	const stored = await storeInLibraryFormat(userDir, id, ext, params.file.type || "audio/mpeg", buffer);
 
 	const createdAt = params.createdAt ?? new Date().toISOString();
 	const transcript = params.transcript ?? null;
@@ -225,11 +262,11 @@ export async function createRecording(params: {
 			params.userId,
 			params.title,
 			params.description ?? "",
-			filePath,
+			stored.path,
 			contentHash,
 			params.durationSeconds,
-			buffer.byteLength,
-			params.file.type || "audio/mpeg",
+			stored.sizeBytes,
+			stored.mimeType,
 			createdAt,
 			transcript,
 			transcript ? "done" : "none"
@@ -362,9 +399,35 @@ function getRowById(id: string): RecordingRow | null {
 	return db.query<RecordingRow, [string]>("SELECT * FROM recordings WHERE id = ?").get(id);
 }
 
-export function getRecordingForTranscription(id: string): { path: string; mimeType: string } | null {
+export function getRecordingForTranscription(
+	id: string
+): { path: string; mimeType: string; durationSeconds: number } | null {
 	const row = getRowById(id);
-	return row ? { path: row.file_path, mimeType: row.mime_type } : null;
+	return row ? { path: row.file_path, mimeType: row.mime_type, durationSeconds: row.duration_seconds } : null;
+}
+
+// Marks a job as started and returns how many times it has now been tried.
+export function startTranscriptionAttempt(id: string): number {
+	db.run(
+		"UPDATE recordings SET transcript_status = 'processing', transcript_attempts = transcript_attempts + 1 WHERE id = ?",
+		[id]
+	);
+	const row = db
+		.query<{ transcript_attempts: number }, [string]>("SELECT transcript_attempts FROM recordings WHERE id = ?")
+		.get(id);
+	return row?.transcript_attempts ?? 0;
+}
+
+export function getTranscriptionAttempts(id: string): number {
+	const row = db
+		.query<{ transcript_attempts: number }, [string]>("SELECT transcript_attempts FROM recordings WHERE id = ?")
+		.get(id);
+	return row?.transcript_attempts ?? 0;
+}
+
+// A deliberate retry (the user's retry button) gets a fresh set of attempts.
+export function resetTranscriptionAttempts(id: string) {
+	db.run("UPDATE recordings SET transcript_attempts = 0 WHERE id = ?", [id]);
 }
 
 export function setTranscriptStatus(id: string, status: TranscriptStatus) {

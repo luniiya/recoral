@@ -1,5 +1,5 @@
 import { state, derived } from "$lib/reactivity";
-import type { Recording } from "@recoral/shared";
+import type { ExportFormat, Recording } from "@recoral/shared";
 import { Capacitor } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { api } from "./api";
@@ -128,28 +128,37 @@ function audioUrl(id: string) {
     ? api.url(`${path}?token=${encodeURIComponent(api.token)}`)
     : api.url(path);
 }
-// Download/share always go through the server's /export route, which hands
-// back one consistent format (.m4a) whatever the recording was stored as
-// (.webm from a browser, .m4a from Android, .mp3/etc from imports), named
-// after the recording's display title via Content-Disposition.
-function exportPath(id: string, name: string) {
-  return `/api/recordings/${id}/export?name=${encodeURIComponent(name)}`;
+// Download/share go through the server's /export route, which converts to
+// whichever format the user picked in ExportFormatDialog ("original" = the
+// stored file as-is), named after the recording's display title via
+// Content-Disposition.
+function exportPath(id: string, name: string, format: ExportFormat) {
+  return `/api/recordings/${id}/export?name=${encodeURIComponent(name)}&format=${format}`;
 }
-function exportUrl(id: string, name: string) {
-  const path = exportPath(id, name);
+function exportUrl(id: string, name: string, format: ExportFormat) {
+  const path = exportPath(id, name, format);
   return api.token
     ? api.url(`${path}&token=${encodeURIComponent(api.token)}`)
     : api.url(path);
 }
-// Native only: fetches the .m4a export into the app's cache directory under
-// the recording's real name, so whoever it's shared with gets
-// "My title.m4a", not an internal "downloaded-<uuid>.webm".
-async function exportForShare(id: string, name: string): Promise<string> {
-  const res = await api.fetch(exportPath(id, name));
+// Native only: fetches the export into the app's cache directory under the
+// recording's real name, so whoever it's shared with gets "My title.flac",
+// not an internal "downloaded-<uuid>.webm".
+async function exportForShare(
+  id: string,
+  name: string,
+  format: ExportFormat,
+): Promise<string> {
+  const res = await api.fetch(exportPath(id, name, format));
   if (!res.ok) throw new Error("Failed to export recording");
-  const base64 = await blobToBase64(await res.blob());
+  const blob = await res.blob();
+  const extension = extensionForMime(
+    res.headers.get("Content-Type") ?? blob.type,
+    "audio",
+  );
+  const base64 = await blobToBase64(blob);
   const { uri } = await Filesystem.writeFile({
-    path: `share/${name.replace(/[\\/:*?"<>|]/g, "_")}.m4a`,
+    path: `share/${name.replace(/[\\/:*?"<>|]/g, "_")}.${extension}`,
     data: base64,
     directory: Directory.Cache,
     recursive: true,
@@ -171,6 +180,9 @@ function extensionForMime(mimeType: string, fallback: string) {
   const subtype = mimeType.split("/")[1]?.split(";")[0];
   if (subtype === "mp4" || subtype === "x-m4a") return "m4a";
   if (subtype === "mpeg") return "mp3";
+  if (subtype === "ogg") return "opus";
+  if (subtype === "x-flac") return "flac";
+  if (subtype === "x-wav" || subtype === "wave") return "wav";
   return subtype || fallback;
 }
 // The actual on-device file path for a recording, if it has one (still

@@ -83,13 +83,20 @@ async function ensureModel(model: TranscriptionModel): Promise<string> {
 	return path;
 }
 
-async function run(cmd: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+// `signal` is the incoming request's: when the recoral server gives up on a
+// job (its timeout fired, or it restarted) the connection closes, and the
+// process is killed instead of running on for hours and holding the GPU
+// lock, which used to make every job queued behind it time out as well.
+async function run(cmd: string[], signal?: AbortSignal): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+	if (signal?.aborted) return { stdout: "", stderr: "request was cancelled", exitCode: -1 };
 	const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+	const onAbort = () => proc.kill();
+	signal?.addEventListener("abort", onAbort, { once: true });
 	const [stdout, stderr, exitCode] = await Promise.all([
 		new Response(proc.stdout).text(),
 		new Response(proc.stderr).text(),
 		proc.exited
-	]);
+	]).finally(() => signal?.removeEventListener("abort", onAbort));
 	return { stdout, stderr, exitCode };
 }
 
@@ -133,7 +140,7 @@ Bun.serve({
 						"-c:a",
 						"pcm_s16le",
 						wavPath
-					]);
+					], req.signal);
 					if (ffmpeg.exitCode !== 0) {
 						return Response.json({ error: `ffmpeg failed: ${ffmpeg.stderr.slice(-2000)}` }, { status: 500 });
 					}
@@ -141,7 +148,7 @@ Bun.serve({
 					const modelPath = await ensureModel(model);
 
 					const result = await withLock(() =>
-						run([WHISPER_CLI, "-m", modelPath, "-f", wavPath, "-l", "auto", "-otxt", "-of", outBase, "-np", "-nt"])
+						run([WHISPER_CLI, "-m", modelPath, "-f", wavPath, "-l", "auto", "-otxt", "-of", outBase, "-np", "-nt"], req.signal)
 					);
 					if (result.exitCode !== 0) {
 						return Response.json({ error: `whisper-cli failed: ${result.stderr.slice(-2000)}` }, { status: 500 });

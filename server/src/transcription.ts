@@ -4,10 +4,13 @@ import { URL } from "node:url";
 
 import {
 	getRecordingForTranscription,
+	getTranscriptionAttempts,
 	listStuckTranscriptions,
 	listUntranscribed,
+	resetTranscriptionAttempts,
 	setTranscriptResult,
-	setTranscriptStatus
+	setTranscriptStatus,
+	startTranscriptionAttempt
 } from "./recordings";
 import { getSettings } from "./settings";
 
@@ -16,9 +19,26 @@ const TRANSCRIPTION_URL = process.env.TRANSCRIPTION_URL ?? "http://transcription
 const queue: string[] = [];
 let processing = false;
 
-export function enqueueTranscription(recordingId: string) {
+// A recording whose transcription keeps failing (or keeps taking the server
+// down with it, e.g. a very long file) used to be retried forever: anything
+// left "processing" was requeued on every boot with no limit, and with
+// `restart: unless-stopped` that's an endless loop that blocks the queue
+// for everything else. Now each job counts its attempts and gives up after
+// this many, until the user explicitly retries it.
+const MAX_TRANSCRIPTION_ATTEMPTS = 3;
+
+// Long recordings legitimately need longer than a fixed limit (CPU whisper
+// can run slower than real time), so the limit grows with the audio.
+const MIN_TIMEOUT_MS = 30 * 60 * 1000;
+function timeoutFor(durationSeconds: number): number {
+	return Math.max(MIN_TIMEOUT_MS, Math.round(durationSeconds * 2 * 1000));
+}
+
+// `manual` = the user pressed retry: start over with a fresh attempt count.
+export function enqueueTranscription(recordingId: string, manual = false) {
 	if (!getSettings().transcriptionEnabled) return;
 	if (queue.includes(recordingId)) return;
+	if (manual) resetTranscriptionAttempts(recordingId);
 	setTranscriptStatus(recordingId, "pending");
 	queue.push(recordingId);
 	void processQueue();
@@ -27,7 +47,15 @@ export function enqueueTranscription(recordingId: string) {
 export function requeueStuckTranscriptions() {
 	if (!getSettings().transcriptionEnabled) return;
 	for (const id of listStuckTranscriptions()) {
-		if (!queue.includes(id)) queue.push(id);
+		if (queue.includes(id)) continue;
+		if (getTranscriptionAttempts(id) >= MAX_TRANSCRIPTION_ATTEMPTS) {
+			console.error(
+				`Transcription for ${id} was interrupted ${MAX_TRANSCRIPTION_ATTEMPTS} times, marking it failed instead of retrying again`
+			);
+			setTranscriptStatus(id, "failed");
+			continue;
+		}
+		queue.push(id);
 	}
 	void processQueue();
 }
@@ -124,7 +152,7 @@ function postMultipart(
 		});
 
 		const timer = setTimeout(() => {
-			req.destroy(new Error(`transcription timed out after ${timeoutMs / 60000} minutes`));
+			req.destroy(new Error(`transcription timed out after ${Math.round(timeoutMs / 60000)} minutes`));
 		}, timeoutMs);
 
 		req.on("error", (err) => {
@@ -143,7 +171,12 @@ async function transcribeOne(id: string) {
 	if (!audio) return;
 
 	try {
-		setTranscriptStatus(id, "processing");
+		const attempt = startTranscriptionAttempt(id);
+		if (attempt > MAX_TRANSCRIPTION_ATTEMPTS) {
+			console.error(`Transcription for ${id} already failed ${MAX_TRANSCRIPTION_ATTEMPTS} times, giving up`);
+			setTranscriptStatus(id, "failed");
+			return;
+		}
 		const buffer = Buffer.from(await Bun.file(audio.path).arrayBuffer());
 		const filename = audio.path.split("/").pop() ?? "audio";
 
@@ -151,7 +184,7 @@ async function transcribeOne(id: string) {
 			`${TRANSCRIPTION_URL}/transcribe`,
 			{ model: getSettings().transcriptionModel },
 			{ name: filename, data: buffer, mimeType: audio.mimeType },
-			30 * 60 * 1000  // 30-minute hard limit
+			timeoutFor(audio.durationSeconds)
 		) as { text?: unknown };
 
 		const text = typeof body.text === "string" ? body.text.trim() : "";
@@ -159,6 +192,9 @@ async function transcribeOne(id: string) {
 
 		setTranscriptResult(id, text);
 	} catch (err) {
+		// A failed job is not retried automatically: whatever made it fail
+		// (corrupt/silent audio, a file too long for the timeout, the service
+		// crashing on it) will almost always happen again.
 		console.error(`Transcription failed for recording ${id}:`, err);
 		setTranscriptStatus(id, "failed");
 	}

@@ -1,4 +1,4 @@
-import { APP_VERSION, isValidUsername, type TranscriptionModel } from "@recoral/shared";
+import { APP_VERSION, isValidUsername, type ExportFormat, type StorageFormat, type TranscriptionModel } from "@recoral/shared";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -39,7 +39,7 @@ import {
 	updateRecording,
 	userStorageBytes
 } from "./recordings";
-import { contentDisposition, EXPORT_MIME_TYPE, exportAudioAsM4a, exportFilename } from "./audioExport";
+import { contentDisposition, EXPORT_FORMATS, exportAudio, exportFilename, exportTarget, STORAGE_FORMATS } from "./audioExport";
 import { buildExportArchive, getExportStats } from "./dataExport";
 import { getRecoralImportJob, startRecoralImport } from "./recoralImport";
 import { subscribe as subscribeToEvents } from "./realtime";
@@ -462,6 +462,7 @@ const server = Bun.serve({
 						transcriptionModel?: TranscriptionModel;
 						requireStrongPasswords?: boolean;
 						requireEmail?: boolean;
+						storageFormat?: StorageFormat;
 					} = {};
 
 					if (body.defaultAccentHue === null || typeof body.defaultAccentHue === "number") {
@@ -492,6 +493,9 @@ const server = Bun.serve({
 					}
 					if (typeof body.requireEmail === "boolean") {
 						updates.requireEmail = body.requireEmail;
+					}
+					if (STORAGE_FORMATS.includes(body.storageFormat)) {
+						updates.storageFormat = body.storageFormat;
 					}
 
 					const newSettings = updateSettings(updates);
@@ -742,8 +746,9 @@ const server = Bun.serve({
 			return new Response(Bun.file(audio.path), { headers: { "Content-Type": audio.mimeType } });
 		},
 
-		// Download/share always hands out one consistent format (.m4a), see
-		// audioExport.ts; /audio above stays the untouched original for playback.
+		// Download/share in the format the user picked (?format=, see
+		// ExportFormat), converted on the fly; /audio above stays the stored
+		// file for playback. No format = m4a, what older clients expect.
 		"/api/recordings/:id/export": async (req) => {
 			const user = userFromRequest(req);
 			if (!user) return new Response(null, { status: 401 });
@@ -752,10 +757,17 @@ const server = Bun.serve({
 			if (!audio) return new Response(null, { status: 404 });
 
 			try {
-				const bytes = await exportAudioAsM4a(audio.path, audio.mimeType);
-				const filename = exportFilename(new URL(req.url).searchParams.get("name"));
+				const params = new URL(req.url).searchParams;
+				const requested = params.get("format") ?? "m4a";
+				if (!(EXPORT_FORMATS as string[]).includes(requested)) {
+					return Response.json({ error: "Unknown format" }, { status: 400 });
+				}
+				const format = requested as ExportFormat;
+				const bytes = await exportAudio(audio.path, audio.mimeType, format);
+				const target = exportTarget(audio.path, audio.mimeType, format);
+				const filename = exportFilename(params.get("name"), target.extension);
 				return new Response(bytes, {
-					headers: { "Content-Type": EXPORT_MIME_TYPE, "Content-Disposition": contentDisposition(filename) }
+					headers: { "Content-Type": target.mimeType, "Content-Disposition": contentDisposition(filename) }
 				});
 			} catch (err) {
 				console.error(`[export] Failed to convert recording ${req.params.id}:`, err);
@@ -771,7 +783,7 @@ const server = Bun.serve({
 					if (!getSettings().transcriptionEnabled) {
 						return Response.json({ error: "Transcription isn't enabled on this server" }, { status: 400 });
 					}
-					enqueueTranscription(req.params.id);
+					enqueueTranscription(req.params.id, true);
 					return new Response(null, { status: 202 });
 				} catch (err) {
 					return authErrorResponse(err) ?? new Response(null, { status: 401 });

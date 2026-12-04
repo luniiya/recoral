@@ -11,10 +11,11 @@ import {
   textValue,
   Input,
 } from "$lib/reactivity";
-import type { Tag } from "@recoral/shared";
+import type { ExportFormat, Tag } from "@recoral/shared";
 import { fadeInAndPlay, fadeOutAndPause } from "$lib/audioFade";
 import AudioPlayer from "./AudioPlayer";
 import ConfirmDialog from "./ConfirmDialog";
+import ExportFormatDialog from "./ExportFormatDialog";
 import FadeScroll from "./FadeScroll";
 import TagChip from "./TagChip";
 import TagChips from "./TagChips";
@@ -93,6 +94,8 @@ export default function RecordingDetail(
     let retrying = state(false);
     let downloading = state(false);
     let sharing = state(false);
+    // Which action the "save as" format picker was opened for, if any.
+    let exportPicker = state<"download" | "share" | null>(null);
     let copied = state(false);
     let copyTimeout: ReturnType<typeof setTimeout> | null = null;
     function retryTranscription() {
@@ -141,33 +144,45 @@ export default function RecordingDetail(
           .finally(() => (downloading.value = false));
         return;
       }
+      exportPicker.value = "download";
+    }
+    function startDownload(format: ExportFormat) {
       // No `download` attribute: the server's Content-Disposition already
-      // names it "<title>.m4a", and the attribute would override that with
-      // an extensionless name.
+      // names it "<title>.<ext>", and the attribute would override that
+      // with an extensionless name.
       const a = document.createElement("a");
       a.href = recordingsStore.exportUrl(
         recording.value.id,
         recordingDisplayTitle(recording.value),
+        format,
       );
       document.body.appendChild(a);
       a.click();
       a.remove();
     }
-    async function shareRecording() {
+    function shareRecording() {
+      if (sharing.value) return;
+      // Still waiting to upload: there's no server copy to convert yet, so
+      // the recorder's own local file is shared as-is, no format to pick.
+      if (recording.value.id.startsWith("local-")) {
+        void shareAs(null);
+        return;
+      }
+      exportPicker.value = "share";
+    }
+    async function shareAs(format: ExportFormat | null) {
       if (sharing.value) return;
       sharing.value = true;
       try {
-        // Still waiting to upload: there's no server copy to export yet, but
-        // the local file is the native recorder's own .m4a already.
-        const pendingPath = recording.value.id.startsWith("local-")
-          ? recordingsStore.localFilePath(recording.value.id)
-          : null;
         const filePath =
-          pendingPath ??
-          (await recordingsStore.exportForShare(
-            recording.value.id,
-            recordingDisplayTitle(recording.value),
-          ));
+          format === null
+            ? recordingsStore.localFilePath(recording.value.id)
+            : await recordingsStore.exportForShare(
+                recording.value.id,
+                recordingDisplayTitle(recording.value),
+                format,
+              );
+        if (!filePath) throw new Error("No local file to share");
         const { Share } = await import("@capacitor/share");
         await Share.share({
           title: recordingDisplayTitle(recording.value),
@@ -637,6 +652,20 @@ export default function RecordingDetail(
                     )}
                   />{" "}
                 </>
+              ) : null}{" "}
+              {exportPicker.value ? (
+                <ExportFormatDialog
+                  title={
+                    exportPicker.value === "share" ? "Share as" : "Download as"
+                  }
+                  onselect={(format) => {
+                    const action = exportPicker.value;
+                    exportPicker.value = null;
+                    if (action === "share") void shareAs(format);
+                    else startDownload(format);
+                  }}
+                  onclose={() => (exportPicker.value = null)}
+                />
               ) : null}{" "}
               {pendingRetranscribe.value ? (
                 <>

@@ -1,4 +1,5 @@
 /* @refresh reset */
+import Tabs from "$lib/components/Tabs";
 import React from "react";
 import {
   state,
@@ -395,6 +396,32 @@ export default function AdminPage(
                           />
                           {" GB "}
                         </label>{" "}
+                      </div>{" "}
+                      <div className="flex flex-col gap-3 border-t border-gray-100 pt-5 dark:border-white/10">
+                        <div>
+                          <p className="text-sm text-gray-900 dark:text-gray-100">
+                            {"Storage format"}
+                          </p>
+                          <p className="text-xs text-gray-400">
+                            {
+                              "How new recordings are saved on this server, both lossless. FLAC is compressed (about a third the size of WAV), WAV is uncompressed. Existing recordings keep their current format."
+                            }
+                          </p>
+                        </div>
+                        <div>
+                          <Tabs
+                            tabs={[
+                              { value: "flac", label: "FLAC" },
+                              { value: "wav", label: "WAV" },
+                            ]}
+                            active={settings.value.storageFormat}
+                            onselect={(value) =>
+                              patchSettings({
+                                storageFormat: value as Settings["storageFormat"],
+                              })
+                            }
+                          />
+                        </div>
                       </div>{" "}
                     </div>{" "}
                   </>

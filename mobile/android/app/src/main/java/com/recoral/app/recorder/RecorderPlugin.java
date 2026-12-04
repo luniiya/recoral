@@ -181,6 +181,7 @@ public class RecorderPlugin extends com.getcapacitor.Plugin {
             JSObject ret = new JSObject();
             ret.put("uri", result.uri);
             ret.put("duration", result.duration);
+            ret.put("mimeType", "audio/flac");
             JSArray segments = new JSArray();
             StringBuilder transcript = new StringBuilder();
             for (LiveTranscriber.Segment segment : result.segments) {

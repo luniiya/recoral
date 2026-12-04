@@ -33,8 +33,8 @@ import java.util.Locale;
 // recorder plugins do) does not survive that, and defeats the point.
 //
 // Captures raw PCM with AudioRecord (not MediaRecorder, which never exposes the
-// audio it captures) and tees every buffer to two places: AacFileWriter, which
-// produces the same .m4a/AAC file MediaRecorder used to, and LiveTranscriber, for
+// audio it captures) and tees every buffer to two places: FlacFileWriter, which
+// writes the lossless .flac file (AAC was dropped 2026-12-04), and LiveTranscriber, for
 // on-device live transcription. The file is the priority: if transcription can't
 // load or falls behind, recording carries on unaffected.
 public class RecorderService extends Service {
@@ -63,7 +63,7 @@ public class RecorderService extends Service {
 
     private final IBinder binder = new LocalBinder();
     private AudioRecord audioRecord;
-    private AacFileWriter writer;
+    private FlacFileWriter writer;
     private LiveTranscriber transcriber;
     private LiveTranscriber.Listener transcriptListener;
     private Thread captureThread;
@@ -131,7 +131,7 @@ public class RecorderService extends Service {
             //noinspection ResultOfMethodCallIgnored
             outputDirectory.mkdirs();
         }
-        String fileName = "recording-" + new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date()) + ".m4a";
+        String fileName = "recording-" + new SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(new Date()) + ".flac";
         outputFile = new File(outputDirectory, fileName);
 
         captureSampleRate = sampleRate;
@@ -147,7 +147,7 @@ public class RecorderService extends Service {
             if (audioRecord.getState() != AudioRecord.STATE_INITIALIZED) {
                 throw new IOException("Microphone could not be opened.");
             }
-            writer = new AacFileWriter(outputFile, sampleRate, bitRate);
+            writer = new FlacFileWriter(outputFile, sampleRate);
             audioRecord.startRecording();
         } catch (IOException | RuntimeException ex) {
             releaseRecorder();
@@ -191,7 +191,13 @@ public class RecorderService extends Service {
             int n = record.read(buffer, 0, buffer.length);
             if (n <= 0 || paused || !capturing) continue;
             if (debugInput != null) n = readDebugInput(debugInput, buffer, n);
-            writer.write(buffer, n);
+            try {
+                writer.write(buffer, n);
+            } catch (IOException ex) {
+                // Disk full or the like: keep capturing (the live transcript
+                // still works), stop() then reports what was saved.
+                android.util.Log.e("RecoralRecorder", "Failed to write audio", ex);
+            }
             int peak = 0;
             for (int i = 0; i + 1 < n; i += 2) {
                 int v = Math.abs((short) ((buffer[i] & 0xff) | (buffer[i + 1] << 8)));
