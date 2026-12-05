@@ -85,6 +85,16 @@ function requireUser(req: Request) {
 	return user;
 }
 
+// A client-supplied recording date: kept when it's a real date that isn't in
+// the future (a few minutes of clock skew allowed), otherwise the server
+// falls back to "now".
+function parseRecordedAt(value: FormDataEntryValue | null): string | undefined {
+	if (typeof value !== "string" || !value) return undefined;
+	const time = Date.parse(value);
+	if (Number.isNaN(time) || time > Date.now() + 5 * 60_000) return undefined;
+	return new Date(time).toISOString();
+}
+
 function requireAdmin(req: Request) {
 	const user = requireUser(req);
 	if (!user.isAdmin) throw new ForbiddenError();
@@ -532,6 +542,9 @@ const server = Bun.serve({
 					// Mobile transcribes on-device while recording; when it sends that
 					// along, it's stored as the transcript and the server queue skips it.
 					const transcript = form.get("transcript");
+					// When it was recorded, not uploaded: a phone in offline mode can
+					// hold a recording for weeks before it reaches the server.
+					const createdAt = parseRecordedAt(form.get("createdAt"));
 
 					if (!(file instanceof File)) return Response.json({ error: "A file is required" }, { status: 400 });
 
@@ -543,6 +556,7 @@ const server = Bun.serve({
 						description: typeof description === "string" ? description.trim() : undefined,
 						file,
 						durationSeconds,
+						createdAt,
 						transcript: typeof transcript === "string" && transcript.trim() ? transcript.trim() : null
 					});
 					if (!recording.transcript) {

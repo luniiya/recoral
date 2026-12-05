@@ -19,6 +19,7 @@ import { recordingsStore } from "$lib/recordings";
 import { rangeBetween } from "$lib/selection";
 import { groupTrashedTags, type TrashedTagGroup } from "$lib/tagPath";
 import { tagsStore } from "$lib/tags";
+import { onboarding } from "$lib/onboarding";
 import { useVimScroll } from "$lib/vimScroll";
 type BinItem =
   | {
@@ -127,7 +128,13 @@ export default function BinPage(
     let confirmingBulkDelete = state(false);
     let confirmingEmptyBin = state(false);
     async function emptyBin() {
-      await api.fetch("/api/bin", { method: "DELETE", credentials: "include" });
+      await recordingsStore.emptyLocalBin();
+      // The server's empty-bin also clears binned tags; offline does it here.
+      if (onboarding.isOffline)
+        for (const tag of tagsStore.trashed) await tagsStore.deleteForever(tag.id);
+      await api
+        .fetch("/api/bin", { method: "DELETE", credentials: "include" })
+        .catch(() => {});
       confirmingEmptyBin.value = false;
       clearSelection();
       await Promise.all([recordingsStore.load(), tagsStore.load()]);

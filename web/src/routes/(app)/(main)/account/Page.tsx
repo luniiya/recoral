@@ -5,6 +5,8 @@ import { api } from "$lib/api";
 import { auth } from "$lib/auth";
 import Avatar from "$lib/components/Avatar";
 import ServerStatus from "$lib/components/ServerStatus";
+import { onboarding } from "$lib/onboarding";
+import { goto } from "$lib/router";
 export type AccountPageHandle = {};
 export default function AccountPage(
   __incoming: Record<string, never> & {
@@ -12,6 +14,13 @@ export default function AccountPage(
   },
 ) {
   return useComponent(__incoming, (__props, __scope) => {
+    // Offline -> server: pick the server and log in; the phone's library
+    // stays put and uploads once logged in (sync.ts).
+    function connectServer() {
+      auth.leaveOfflineProfile();
+      onboarding.reset();
+      goto("/setup");
+    }
     return {
       render: () => (
         <>
@@ -68,6 +77,11 @@ export default function AccountPage(
                           {auth.user.email}
                         </span>{" "}
                       </>
+                    ) : null}{" "}
+                    {onboarding.isOffline ? (
+                      <span className="-mt-1 text-xs text-gray-400">
+                        {"Offline mode, everything stays on this phone"}
+                      </span>
                     ) : null}{" "}
                     {api.baseUrl ? (
                       <>
@@ -172,7 +186,20 @@ export default function AccountPage(
                         </Anchor>{" "}
                       </>
                     ) : null}{" "}
-                    <button
+                    {onboarding.isOffline ? (
+                      <button
+                        className="card w-full p-4 text-left transition hover:bg-gray-50 dark:hover:bg-white/5"
+                        onClick={eventHandler(connectServer)}
+                      >
+                        <span className="block text-sm font-medium text-accent-600 dark:text-accent-400">
+                          {"Connect to a server"}
+                        </span>
+                        <span className="mt-0.5 block text-xs text-gray-500 dark:text-gray-400">
+                          {"Back up and sync your recordings. Everything on this phone gets uploaded after you log in."}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
                       className={[
                         "card w-full p-4 text-left text-sm font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10",
                       ]
@@ -181,7 +208,8 @@ export default function AccountPage(
                       onClick={eventHandler(() => auth.logout())}
                     >
                       {" Sign out "}
-                    </button>{" "}
+                    </button>
+                    )}{" "}
                   </div>{" "}
                 </div>{" "}
                 <div
@@ -190,7 +218,7 @@ export default function AccountPage(
                     .join(" ")}
                 >
                   {" "}
-                  <ServerStatus />{" "}
+                  {onboarding.isOffline ? null : <ServerStatus />}{" "}
                 </div>{" "}
               </div>{" "}
             </>

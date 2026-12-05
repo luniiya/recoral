@@ -1,8 +1,68 @@
 import { Filesystem } from "@capacitor/filesystem";
+import type { Tag } from "@recoral/shared";
+import { api } from "./api";
 import { base64ToBlob } from "./base64";
-import { outboxStore } from "./outbox";
+import { onboarding } from "./onboarding";
+import { outboxStore, type PendingRecording } from "./outbox";
 import { isNativePlatform } from "./platform";
 import { recordingsStore } from "./recordings";
+import { tagsStore } from "./tags";
+
+// Tags made in offline mode have "local-tag-" ids. Once a server is
+// connected they're matched to the server's tags by name, creating any
+// that don't exist yet, so uploaded recordings keep their tags.
+async function serverTagIdsFor(localIds: string[]): Promise<string[]> {
+  const wanted = localIds
+    .map((id) => tagsStore.localTags.find((t) => t.id === id))
+    .filter((t): t is Tag => !!t && t.trashedAt === null);
+  if (wanted.length === 0) return localIds.filter((id) => !id.startsWith("local-tag-"));
+  const res = await api.fetch("/api/tags", { credentials: "include" });
+  if (!res.ok) throw new Error("Couldn't load tags");
+  const serverTags: Tag[] = await res.json();
+  const ids: string[] = localIds.filter((id) => !id.startsWith("local-tag-"));
+  for (const tag of wanted) {
+    let match = serverTags.find((t) => t.name === tag.name && t.trashedAt === null);
+    if (!match) {
+      const created = await api.fetch("/api/tags", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ name: tag.name, hue: tag.hue }),
+      });
+      if (!created.ok) throw new Error("Couldn't create tag " + tag.name);
+      match = (await created.json()) as Tag;
+      serverTags.push(match);
+    }
+    ids.push(match.id);
+  }
+  return [...new Set(ids)];
+}
+
+// Favourite / archive / bin / tags set while the recording was only on the
+// phone, applied to the freshly uploaded server copy.
+async function applyLocalState(item: PendingRecording, serverId: string) {
+  const updates: Record<string, boolean> = {};
+  if (item.favorite) updates.favorite = true;
+  if (item.archivedAt) updates.archived = true;
+  if (item.trashedAt) updates.trashed = true;
+  if (Object.keys(updates).length > 0) {
+    const res = await api.fetch(`/api/recordings/${serverId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(updates),
+    });
+    if (!res.ok) throw new Error("Couldn't apply recording state");
+  }
+  const tagIds = await serverTagIdsFor(item.tagIds ?? []);
+  for (const tagId of tagIds) {
+    const res = await api.fetch(`/api/recordings/${serverId}/tags/${tagId}`, {
+      method: "POST",
+      credentials: "include",
+    });
+    if (!res.ok) throw new Error("Couldn't tag recording");
+  }
+}
 // Pushes whatever's in the local outbox to the server, one item at a time,
 // oldest first. Stops the whole pass on the first real failure (network
 // failure or a server rejection like quota) rather than hammering through the
@@ -11,8 +71,10 @@ import { recordingsStore } from "./recordings";
 // guarantee.
 let flushing = false;
 async function flush() {
-  if (!isNativePlatform() || flushing) return;
+  // Offline mode keeps everything on the phone, nothing to push.
+  if (!isNativePlatform() || flushing || onboarding.isOffline) return;
   flushing = true;
+  let uploadedAny = false;
   try {
     for (const item of [...outboxStore.pending].reverse()) {
       outboxStore.setUploading(item.localId);
@@ -25,6 +87,7 @@ async function flush() {
           item.durationSeconds,
           item.description,
           item.transcript,
+          item.createdAt,
         );
         if (!recording) {
           // A 409 (content hash already matches something on the server)
@@ -45,6 +108,8 @@ async function flush() {
             // library" banner up for something the user never
             // actually did anything wrong in.
             recordingsStore.dismissImportError();
+            await applyLocalState(item, duplicate.id);
+            uploadedAny = true;
             await outboxStore.markSynced(
               item.localId,
               duplicate.id,
@@ -54,6 +119,8 @@ async function flush() {
           }
           break;
         }
+        await applyLocalState(item, recording.id);
+        uploadedAny = true;
         await outboxStore.markSynced(item.localId, recording.id, item.filePath);
       } catch (err) {
         console.error(
@@ -67,6 +134,11 @@ async function flush() {
     }
   } finally {
     flushing = false;
+  }
+  if (uploadedAny) {
+    // Every offline-mode recording is on the server now: its tags are too.
+    if (outboxStore.pending.length === 0) tagsStore.clearLocalTags();
+    await Promise.all([recordingsStore.load(), tagsStore.load()]);
   }
 }
 let initialized = false;

@@ -1,4 +1,5 @@
 import { state } from "$lib/reactivity";
+import { Filesystem } from "@capacitor/filesystem";
 import { Preferences } from "@capacitor/preferences";
 // Local-first recording queue (mobile only): a recording made offline (or
 // where the immediate upload attempt fails) is never lost, it's saved here
@@ -18,7 +19,27 @@ export interface PendingRecording {
   // with the upload so the server doesn't need to transcribe it again.
   // Optional: items queued before this existed don't have it.
   transcript?: string | null;
+  // The rest of a recording's state, so recordings that only live on the
+  // phone (offline mode, or not uploaded yet) can be favourited, archived,
+  // binned and tagged like server ones. sync.ts applies them on upload.
+  favorite?: boolean;
+  archivedAt?: string | null;
+  trashedAt?: string | null;
+  tagIds?: string[];
 }
+export type PendingMeta = Partial<
+  Pick<
+    PendingRecording,
+    | "title"
+    | "description"
+    | "transcript"
+    | "favorite"
+    | "archivedAt"
+    | "trashedAt"
+    | "tagIds"
+  >
+>;
+const TRASH_RETENTION_DAYS = 30;
 const PENDING_KEY = "recoral_outbox";
 const LOCAL_FILES_KEY = "recoral_local_files";
 let pending = state<PendingRecording[]>([]);
@@ -72,6 +93,15 @@ async function init() {
       localFiles.value = {};
     }
   }
+  await purgeExpiredTrash();
+}
+// Same 30-day bin as the server, for recordings that only live here.
+async function purgeExpiredTrash() {
+  const cutoff = Date.now() - TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  const expired = pending.value.filter(
+    (p) => p.trashedAt && new Date(p.trashedAt).getTime() < cutoff,
+  );
+  for (const item of expired) await remove(item.localId);
 }
 async function add(
   entry: Omit<PendingRecording, "localId">,
@@ -84,18 +114,30 @@ async function add(
   await persist();
   return item;
 }
+// Deletes a recording that only lives on this phone, audio file included.
 async function remove(localId: string) {
+  const item = pending.value.find((p) => p.localId === localId);
   pending.value = pending.value.filter((p) => p.localId !== localId);
   await persist();
+  if (item) {
+    try {
+      await Filesystem.deleteFile({ path: item.filePath });
+    } catch {
+      // already gone
+    }
+  }
 }
-function updateMeta(
-  localId: string,
-  updates: Partial<
-    Pick<PendingRecording, "title" | "description" | "transcript">
-  >,
+function updateMeta(localId: string, updates: PendingMeta) {
+  updateMetaMany([localId], () => updates);
+}
+// One persist for a whole multi-select action instead of one per item.
+function updateMetaMany(
+  localIds: string[],
+  updates: (item: PendingRecording) => PendingMeta,
 ) {
+  if (localIds.length === 0) return;
   pending.value = pending.value.map((p) =>
-    p.localId === localId ? { ...p, ...updates } : p,
+    localIds.includes(p.localId) ? { ...p, ...updates(p) } : p,
   );
   void persist();
 }
@@ -140,6 +182,7 @@ export const outboxStore = {
   add,
   remove,
   updateMeta,
+  updateMetaMany,
   markSynced,
   cacheLocalFile,
   removeLocalFile,

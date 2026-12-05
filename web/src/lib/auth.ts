@@ -3,7 +3,25 @@ import type { User } from "@recoral/shared";
 import { api } from "./api";
 import { bootLog } from "./bootLog";
 import { readLocalCache, writeLocalCache } from "./localCache";
+import { onboarding } from "./onboarding";
 import { isNativePlatform } from "./platform";
+// Offline mode has no account, but the app still wants a "user" (the guard
+// in (app)/Layout.tsx, the avatar, the accent color), so it gets a local
+// profile kept on the phone. Never sent anywhere.
+const LOCAL_PROFILE_KEY = "recoral_local_profile";
+function readLocalProfile(): User {
+  return readLocalCache<User>(LOCAL_PROFILE_KEY, {
+    id: "local",
+    username: "Me",
+    email: null,
+    createdAt: new Date().toISOString(),
+    accentHue: 250,
+    avatar: null,
+    isAdmin: false,
+    storageLimitMb: null,
+    usernameChangedAt: null,
+  });
+}
 // Cached alongside the token so a native app opened with no network at all
 // (local-first mobile's whole point) starts out logged in with last-known
 // account info instead of bouncing to a login screen there'd be no way to
@@ -15,7 +33,9 @@ function cacheUser(next: User | null) {
     localStorage.removeItem(CACHED_USER_KEY);
 }
 let user = state<User | null>(
-  readLocalCache<User | null>(CACHED_USER_KEY, null),
+  onboarding.isOffline
+    ? readLocalProfile()
+    : readLocalCache<User | null>(CACHED_USER_KEY, null),
 );
 // Only true when there's genuinely nothing to show yet (first-ever login on
 // this device/browser). A cached user means the app renders instantly with
@@ -41,6 +61,12 @@ function refresh(): Promise<void> {
   }));
 }
 async function performRefresh() {
+  if (untrack(() => onboarding.isOffline)) {
+    user.value = readLocalProfile();
+    loading.value = false;
+    bootLog("auth.refresh: offline mode, using the local profile");
+    return;
+  }
   // Only block rendering when there's no cached user to show meanwhile, see
   // the comment on `loading`'s declaration above. A background reconcile
   // (there's already a user shown) must never flip this back to true, or
@@ -169,6 +195,15 @@ async function updateAccount(updates: {
   password?: string;
   currentPassword?: string;
 }) {
+  if (onboarding.isOffline) {
+    const next: User = { ...readLocalProfile() };
+    if (updates.accentHue !== undefined) next.accentHue = updates.accentHue;
+    if (updates.avatar !== undefined) next.avatar = updates.avatar;
+    if (updates.username?.trim()) next.username = updates.username.trim();
+    writeLocalCache(LOCAL_PROFILE_KEY, next);
+    user.value = next;
+    return;
+  }
   const res = await api.fetch("/api/account", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -192,6 +227,12 @@ async function deleteAccount(currentPassword: string) {
   }
   api.setToken(null);
   setUser(null);
+}
+// Offline mode -> "Connect to a server": drop the local profile as the
+// current user so the login screen shows; the profile itself stays saved.
+function leaveOfflineProfile() {
+  user.value = null;
+  cacheUser(null);
 }
 function logout() {
   // Telling the server is best-effort and must never block clearing the
@@ -228,4 +269,5 @@ export const auth = {
   updateAccount,
   deleteAccount,
   logout,
+  leaveOfflineProfile,
 };

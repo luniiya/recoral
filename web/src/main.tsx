@@ -34,7 +34,6 @@ import LibraryPage from "./routes/(app)/(main)/library/Page";
 import TagsPage from "./routes/(app)/(main)/tags/Page";
 import LoginPage from "./routes/login/Page";
 import SetupPage from "./routes/setup/Page";
-import OfflineSetupPage from "./routes/setup/offline/Page";
 function Application() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -63,7 +62,6 @@ function Application() {
             </>
           }
         />
-        <Route path="/setup/offline" element={<OfflineSetupPage />} />
         <Route element={<AppLayout children={() => <Outlet />} />}>
           <Route element={<MainLayout children={() => <Outlet />} />}>
             <Route path="/" element={<RecordingsPage />} />

@@ -58,7 +58,7 @@ export default function SetupPage(
     }
     function goOffline() {
       onboarding.completeOffline();
-      goto("/setup/offline");
+      goto("/");
     }
     onMount(() => {
       if (isNativePlatform()) {

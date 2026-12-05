@@ -5,7 +5,9 @@ import { Directory, Filesystem } from "@capacitor/filesystem";
 import { api } from "./api";
 import { bulkJobStore } from "./bulkJob";
 import { readLocalCache, writeLocalCache } from "./localCache";
+import { onboarding } from "./onboarding";
 import { outboxStore } from "./outbox";
+import { isNativePlatform } from "./platform";
 import type { SearchFields } from "./recordingFilter";
 import { ancestorTagIds } from "./tagPath";
 import { tagsStore } from "./tags";
@@ -27,8 +29,11 @@ function withSyncStatus(r: Recording): DisplayRecording {
     : r;
 }
 const CACHED_RECORDINGS_KEY = "recoral_cached_recordings";
+// Server recordings (offline mode has none, everything is in the outbox).
 let all = state<Recording[]>(
-  readLocalCache<Recording[]>(CACHED_RECORDINGS_KEY, []),
+  onboarding.isOffline
+    ? []
+    : readLocalCache<Recording[]>(CACHED_RECORDINGS_KEY, []),
 );
 let loaded = state(false);
 let search = state("");
@@ -81,31 +86,30 @@ function pendingAsRecordings(): DisplayRecording[] {
     durationSeconds: p.durationSeconds,
     transcript: p.transcript ?? null,
     transcriptStatus: p.transcript ? "done" : "none",
-    favorite: false,
-    archivedAt: null,
-    trashedAt: null,
-    tagIds: [],
+    favorite: p.favorite ?? false,
+    archivedAt: p.archivedAt ?? null,
+    trashedAt: p.trashedAt ?? null,
+    tagIds: p.tagIds ?? [],
     syncStatus: p.localId === outboxStore.uploadingId ? "uploading" : "local",
   }));
 }
-let active = derived<DisplayRecording[]>(() => [
+// Every recording this device knows about: the ones only on the phone
+// (outbox) first, then the server's.
+let everything = derived<DisplayRecording[]>(() => [
   ...pendingAsRecordings(),
-  ...all.value
-    .filter((r) => r.trashedAt === null && r.archivedAt === null)
-    .map(withSyncStatus),
+  ...all.value.map(withSyncStatus),
 ]);
+let active = derived(() =>
+  everything.value.filter((r) => r.trashedAt === null && r.archivedAt === null),
+);
 let archived = derived(() =>
-  all.value
-    .filter((r) => r.trashedAt === null && r.archivedAt !== null)
-    .map(withSyncStatus),
+  everything.value.filter((r) => r.trashedAt === null && r.archivedAt !== null),
 );
 let trashed = derived(() =>
-  all.value.filter((r) => r.trashedAt !== null).map(withSyncStatus),
+  everything.value.filter((r) => r.trashedAt !== null),
 );
 let favorites = derived(() =>
-  all.value
-    .filter((r) => r.trashedAt === null && r.favorite)
-    .map(withSyncStatus),
+  everything.value.filter((r) => r.trashedAt === null && r.favorite),
 );
 function audioUrl(id: string) {
   // Not uploaded yet, or on the server but this device also still has the
@@ -230,6 +234,11 @@ function readDuration(url: string): Promise<number> {
   });
 }
 async function load() {
+  if (onboarding.isOffline) {
+    all.value = [];
+    loaded.value = true;
+    return;
+  }
   try {
     // Bounded, see tags.ts's load() / auth.ts's refresh() for
     // why: an unreachable server otherwise leaves this hanging for however
@@ -255,6 +264,7 @@ async function upload(
   durationSeconds: number,
   description?: string,
   transcript?: string | null,
+  createdAt?: string,
 ) {
   const form = new FormData();
   form.append("file", file, filename);
@@ -262,6 +272,7 @@ async function upload(
   form.append("durationSeconds", String(durationSeconds));
   if (description) form.append("description", description);
   if (transcript) form.append("transcript", transcript);
+  if (createdAt) form.append("createdAt", createdAt);
   lastDuplicate.value = null;
   const res = await api.fetch("/api/recordings", {
     method: "POST",
@@ -278,6 +289,27 @@ async function upload(
   all.value = [recording, ...all.value];
   return { recording };
 }
+// Offline mode: an imported file is copied into the app's own storage and
+// becomes a phone-only recording, like one recorded here.
+async function importLocally(file: File, durationSeconds: number) {
+  const ext = file.name.match(/\.([^./]+)$/)?.[1]?.toLowerCase()
+    ?? extensionForMime(file.type, "bin");
+  const { uri } = await Filesystem.writeFile({
+    path: `recordings/import-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`,
+    data: await blobToBase64(file),
+    directory: Directory.Data,
+    recursive: true,
+  });
+  await outboxStore.add({
+    filePath: uri,
+    mimeType: file.type || "application/octet-stream",
+    title: stripExtension(file.name),
+    description: "",
+    durationSeconds,
+    createdAt: new Date(file.lastModified || Date.now()).toISOString(),
+    transcript: null,
+  });
+}
 async function importFiles(files: FileList | File[]) {
   const errors: string[] = [];
   for (const file of Array.from(files)) {
@@ -285,6 +317,14 @@ async function importFiles(files: FileList | File[]) {
     const objectUrl = URL.createObjectURL(file);
     const durationSeconds = await readDuration(objectUrl);
     URL.revokeObjectURL(objectUrl);
+    if (onboarding.isOffline && isNativePlatform()) {
+      try {
+        await importLocally(file, durationSeconds);
+      } catch {
+        errors.push(`Couldn't import ${file.name}`);
+      }
+      continue;
+    }
     const result = await upload(
       file,
       file.name,
@@ -306,6 +346,7 @@ async function addRecording(
   durationSeconds: number,
   description?: string,
   transcript?: string | null,
+  createdAt?: string,
 ): Promise<Recording | null> {
   // Filename extension matters server-side (extensionFor() in recordings.ts
   // prefers it over the blob's own MIME type), so a hardcoded .webm here
@@ -324,6 +365,7 @@ async function addRecording(
     durationSeconds,
     description,
     transcript,
+    createdAt,
   );
   if (result.error) {
     importError.value = result.error;
@@ -367,21 +409,33 @@ function updateDescription(id: string, description: string) {
   if (isLocalId(id)) return outboxStore.updateMeta(id, { description });
   patch(id, { description });
 }
+function pendingItem(id: string) {
+  return outboxStore.pending.find((p) => p.localId === id);
+}
 function toggleFavorite(id: string) {
-  if (isLocalId(id)) return;
+  if (isLocalId(id)) {
+    const item = pendingItem(id);
+    if (item) outboxStore.updateMeta(id, { favorite: !item.favorite });
+    return;
+  }
   const recording = all.value.find((r) => r.id === id);
   if (recording) patch(id, { favorite: !recording.favorite });
 }
+const nowIso = () => new Date().toISOString();
 function archive(id: string) {
+  if (isLocalId(id)) return outboxStore.updateMeta(id, { archivedAt: nowIso() });
   patch(id, { archived: true });
 }
 function unarchive(id: string) {
+  if (isLocalId(id)) return outboxStore.updateMeta(id, { archivedAt: null });
   patch(id, { archived: false });
 }
 function trash(id: string) {
+  if (isLocalId(id)) return outboxStore.updateMeta(id, { trashedAt: nowIso() });
   patch(id, { trashed: true });
 }
 function restore(id: string) {
+  if (isLocalId(id)) return outboxStore.updateMeta(id, { trashedAt: null });
   patch(id, { trashed: false });
 }
 async function deleteForever(id: string) {
@@ -408,23 +462,37 @@ async function deleteForever(id: string) {
 // trashed recordings, not "everything", that's Empty Bin's own dedicated
 // /api/bin endpoint instead): same batched-job treatment as trashMany etc.
 // below, one request instead of one per selected recording.
+// Multi-select on a mix of phone-only and server recordings: the phone-only
+// ones are updated right here, the rest go to the server's batch job.
+function splitIds(ids: string[]) {
+  return {
+    localIds: ids.filter(isLocalId),
+    remoteIds: ids.filter((id) => !isLocalId(id)),
+  };
+}
+function startBulk(
+  kind: Parameters<typeof bulkJobStore.start>[0],
+  path: string,
+  body: Record<string, unknown> & { ids: string[] },
+) {
+  if (body.ids.length === 0) return;
+  void bulkJobStore.start(kind, path, body, body.ids.length, load);
+}
 function restoreMany(ids: string[]) {
-  void bulkJobStore.start(
-    "restore",
-    "/api/recordings/bulk",
-    { ids, trashed: false },
-    ids.length,
-    load,
-  );
+  const { localIds, remoteIds } = splitIds(ids);
+  outboxStore.updateMetaMany(localIds, () => ({ trashedAt: null }));
+  startBulk("restore", "/api/recordings/bulk", { ids: remoteIds, trashed: false });
 }
 function deleteManyForever(ids: string[]) {
-  void bulkJobStore.start(
-    "delete",
-    "/api/recordings/bulk-delete",
-    { ids },
-    ids.length,
-    load,
-  );
+  const { localIds, remoteIds } = splitIds(ids);
+  for (const id of localIds) void outboxStore.remove(id);
+  startBulk("delete", "/api/recordings/bulk-delete", { ids: remoteIds });
+}
+// The bin's "Empty bin": phone-only recordings in the bin are deleted here,
+// the server empties its own.
+async function emptyLocalBin() {
+  for (const item of outboxStore.pending.filter((p) => p.trashedAt))
+    await outboxStore.remove(item.localId);
 }
 // Bulk delete from multi-select: local-only recordings have no bin to go to
 // (never uploaded, same reasoning as the single-recording delete button in
@@ -435,16 +503,10 @@ function deleteManyForever(ids: string[]) {
 // taking 3+ seconds to resolve once queued behind each other), see
 // bulkJob.ts and server/src/bulkJobs.ts.
 function trashMany(ids: string[]) {
-  const localIds = ids.filter(isLocalId);
-  const remoteIds = ids.filter((id) => !isLocalId(id));
-  for (const id of localIds) void deleteForever(id);
-  void bulkJobStore.start(
-    "trash",
-    "/api/recordings/bulk",
-    { ids: remoteIds, trashed: true },
-    remoteIds.length,
-    load,
-  );
+  const { localIds, remoteIds } = splitIds(ids);
+  const now = nowIso();
+  outboxStore.updateMetaMany(localIds, () => ({ trashedAt: now }));
+  startBulk("trash", "/api/recordings/bulk", { ids: remoteIds, trashed: true });
 }
 // Bulk archive/favourite from multi-select: always sets the target state
 // rather than toggling, same reasoning as addTagToMany below, some selected
@@ -452,24 +514,17 @@ function trashMany(ids: string[]) {
 // incorrectly flip those back off. Local-only (never-uploaded) recordings
 // have no server row to patch yet, same as trashMany above.
 function archiveMany(ids: string[]) {
-  const remoteIds = ids.filter((id) => !isLocalId(id));
-  void bulkJobStore.start(
-    "archive",
-    "/api/recordings/bulk",
-    { ids: remoteIds, archived: true },
-    remoteIds.length,
-    load,
-  );
+  const { localIds, remoteIds } = splitIds(ids);
+  const now = nowIso();
+  outboxStore.updateMetaMany(localIds, (p) => ({
+    archivedAt: p.archivedAt ?? now,
+  }));
+  startBulk("archive", "/api/recordings/bulk", { ids: remoteIds, archived: true });
 }
 function favoriteMany(ids: string[]) {
-  const remoteIds = ids.filter((id) => !isLocalId(id));
-  void bulkJobStore.start(
-    "favorite",
-    "/api/recordings/bulk",
-    { ids: remoteIds, favorite: true },
-    remoteIds.length,
-    load,
-  );
+  const { localIds, remoteIds } = splitIds(ids);
+  outboxStore.updateMetaMany(localIds, () => ({ favorite: true }));
+  startBulk("favorite", "/api/recordings/bulk", { ids: remoteIds, favorite: true });
 }
 // Adding a tag also adds all of its ancestor tags as real membership (not
 // just something the filter panel cascades at query time), so a recording
@@ -505,17 +560,31 @@ async function addTagWithAncestors(recording: Recording, tagId: string) {
 function addTagToMany(ids: string[], tagId: string) {
   const tag = tagsStore.list.find((t) => t.id === tagId);
   const tagIds = [...(tag ? ancestorTagIds(tag, tagsStore.list) : []), tagId];
-  const remoteIds = ids.filter((id) => !isLocalId(id));
-  void bulkJobStore.start(
-    "addTag",
-    "/api/recordings/bulk-tag",
-    { ids: remoteIds, tagIds },
-    remoteIds.length,
-    load,
-  );
+  const { localIds, remoteIds } = splitIds(ids);
+  outboxStore.updateMetaMany(localIds, (p) => ({
+    tagIds: [...new Set([...(p.tagIds ?? []), ...tagIds])],
+  }));
+  startBulk("addTag", "/api/recordings/bulk-tag", { ids: remoteIds, tagIds });
 }
 async function toggleRecordingTag(recordingId: string, tagId: string) {
-  if (isLocalId(recordingId)) return;
+  if (isLocalId(recordingId)) {
+    const item = pendingItem(recordingId);
+    if (!item) return;
+    const current = item.tagIds ?? [];
+    if (current.includes(tagId)) {
+      outboxStore.updateMeta(recordingId, {
+        tagIds: current.filter((id) => id !== tagId),
+      });
+      return;
+    }
+    // Same rule as server recordings: adding a subtag adds its ancestors.
+    const tag = tagsStore.list.find((t) => t.id === tagId);
+    const ancestors = tag ? ancestorTagIds(tag, tagsStore.list) : [];
+    outboxStore.updateMeta(recordingId, {
+      tagIds: [...new Set([...current, ...ancestors, tagId])],
+    });
+    return;
+  }
   const recording = all.value.find((r) => r.id === recordingId);
   if (!recording) return;
   if (recording.tagIds.includes(tagId)) {
@@ -719,7 +788,7 @@ function daysLeft(recording: Recording) {
 // double-counting a recording that carries both.
 function taggedCount(tagIds: string | string[]) {
   const ids = Array.isArray(tagIds) ? tagIds : [tagIds];
-  return all.value.filter(
+  return everything.value.filter(
     (r) => r.trashedAt === null && r.tagIds.some((id) => ids.includes(id)),
   ).length;
 }
@@ -807,6 +876,7 @@ export const recordingsStore = {
   restoreMany,
   deleteForever,
   deleteManyForever,
+  emptyLocalBin,
   addTagToMany,
   daysLeft,
   taggedCount,

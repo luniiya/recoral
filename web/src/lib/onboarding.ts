@@ -4,6 +4,10 @@ import { isNativePlatform } from "./platform";
 // Only meaningful on mobile: the desktop webUI always talks to its own
 // origin, so there's nothing to pick. Persisted so the choice sticks across
 // app restarts, exactly once, not re-asked every launch.
+//
+// "offline": no server and no account, the whole library lives on the
+// phone (outbox.ts holds it, nothing ever uploads). Connecting a server
+// later (connectServer) keeps that library and uploads it after login.
 const STORAGE_KEY = "recoral_onboarding_mode";
 type OnboardingMode = "server" | "offline";
 function readStored(): OnboardingMode | null {
@@ -12,25 +16,32 @@ function readStored(): OnboardingMode | null {
   return value === "server" || value === "offline" ? value : null;
 }
 let mode = state<OnboardingMode | null>(readStored());
+api.setOffline(mode.value === "offline");
+function setMode(next: OnboardingMode | null) {
+  mode.value = next;
+  api.setOffline(next === "offline");
+  if (typeof localStorage === "undefined") return;
+  if (next) localStorage.setItem(STORAGE_KEY, next);
+  else localStorage.removeItem(STORAGE_KEY);
+}
 function completeWithServer(serverUrl: string) {
   api.setBaseUrl(serverUrl);
-  mode.value = "server";
-  if (typeof localStorage !== "undefined")
-    localStorage.setItem(STORAGE_KEY, "server");
+  setMode("server");
 }
 function completeOffline() {
-  mode.value = "offline";
-  if (typeof localStorage !== "undefined")
-    localStorage.setItem(STORAGE_KEY, "offline");
+  api.setBaseUrl(null);
+  setMode("offline");
 }
 function reset() {
-  mode.value = null;
+  setMode(null);
   api.setBaseUrl(null);
-  if (typeof localStorage !== "undefined") localStorage.removeItem(STORAGE_KEY);
 }
 export const onboarding = {
   get mode() {
     return mode.value;
+  },
+  get isOffline() {
+    return mode.value === "offline";
   },
   get needsSetup() {
     return isNativePlatform() && mode.value === null;

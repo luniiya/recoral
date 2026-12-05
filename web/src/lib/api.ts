@@ -33,6 +33,17 @@ function setToken(next: string | null) {
   if (next) localStorage.setItem(TOKEN_STORAGE_KEY, next);
   else localStorage.removeItem(TOKEN_STORAGE_KEY);
 }
+// Offline mode (no server, ever, see onboarding.ts): every request fails
+// right away, exactly like a phone with no network, which every store
+// already handles by keeping its local state. Avoids a pointless request to
+// the WebView's own origin and any timeout waiting on it.
+let offline = false;
+function setOffline(next: boolean) {
+  offline = next;
+}
+function offlineError() {
+  return new TypeError("Offline mode: no server");
+}
 function apiUrl(path: string): string {
   return `${baseUrl.value}${path}`;
 }
@@ -71,6 +82,7 @@ async function timedFetch(path: string, init: RequestInit): Promise<Response> {
   }
 }
 function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  if (offline) return Promise.reject(offlineError());
   if (!token.value) return timedFetch(path, init);
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${token.value}`);
@@ -90,6 +102,7 @@ function uploadWithProgress(
     signal?: AbortSignal;
   } = {},
 ): Promise<Response> {
+  if (offline) return Promise.reject(offlineError());
   const url = apiUrl(path);
   apiLog(`[api] -> POST ${url} (upload)`);
   const startedAt = Date.now();
@@ -142,8 +155,12 @@ export const api = {
   get token() {
     return token.value;
   },
+  get offline() {
+    return offline;
+  },
   setBaseUrl,
   setToken,
+  setOffline,
   url: apiUrl,
   fetch: apiFetch,
   uploadWithProgress,

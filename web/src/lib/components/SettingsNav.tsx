@@ -2,6 +2,7 @@
 import React from "react";
 import { useComponent, Anchor, textValue } from "$lib/reactivity";
 import { page } from "$lib/router";
+import { onboarding } from "$lib/onboarding";
 type IconPart =
   | {
       type: "path";
@@ -70,6 +71,11 @@ export default function SettingsNav(
         ],
       },
     ];
+    // Offline mode: sessions, Takeout import and export all live on a server.
+    const visibleItems = () =>
+      onboarding.isOffline
+        ? items.filter((i) => i.href === "/settings" || i.href === "/settings/appearance")
+        : items;
     function isActive(href: string) {
       return page.url.pathname === href;
     }
@@ -129,7 +135,7 @@ export default function SettingsNav(
                   .join(" ")}
               >
                 {" "}
-                {items.map((item, __index) => (
+                {visibleItems().map((item, __index) => (
                   <React.Fragment key={item.href}>
                     {
                       <>
@@ -163,7 +169,7 @@ export default function SettingsNav(
                   .join(" ")}
               >
                 {" "}
-                {items.map((item, __index) => (
+                {visibleItems().map((item, __index) => (
                   <React.Fragment key={item.href}>
                     {
                       <>

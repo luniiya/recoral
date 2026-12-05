@@ -24,6 +24,7 @@ import PasswordInput from "$lib/components/PasswordInput";
 import PasswordMatchHint from "$lib/components/PasswordMatchHint";
 import PasswordStrengthHint from "$lib/components/PasswordStrengthHint";
 import { api } from "$lib/api";
+import { onboarding } from "$lib/onboarding";
 import { readAsDataUrl } from "$lib/file";
 export type SettingsPageHandle = {};
 export default function SettingsPage(
@@ -286,6 +287,8 @@ export default function SettingsPage(
                     </>
                   ) : null}{" "}
                 </div>{" "}
+                {onboarding.isOffline ? null : (
+                <>
                 <div className={["card p-6"].filter(Boolean).join(" ")}>
                   {" "}
                   <h2
@@ -599,6 +602,8 @@ export default function SettingsPage(
                     {" Delete account "}
                   </button>{" "}
                 </div>{" "}
+                </>
+                )}
               </>
             )}
           />{" "}

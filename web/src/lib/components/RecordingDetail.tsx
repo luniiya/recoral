@@ -16,6 +16,7 @@ import { fadeInAndPlay, fadeOutAndPause } from "$lib/audioFade";
 import AudioPlayer from "./AudioPlayer";
 import ConfirmDialog from "./ConfirmDialog";
 import Dialog from "./Dialog";
+import { onboarding } from "$lib/onboarding";
 import ExportFormatDialog from "./ExportFormatDialog";
 import FadeScroll from "./FadeScroll";
 import TagChip from "./TagChip";
@@ -78,7 +79,6 @@ export default function RecordingDetail(
     let activeTab = state<"audio" | "transcription">("audio");
     let tagPickerOpen = state(false);
     let pendingRemoveTag = state<Tag | null>(null);
-    let pendingDeleteLocal = state(false);
     let pendingTrash = state(false);
     let pendingRetranscribe = state(false);
     // On the phone, (re)transcribing asks where: on this device (offline
@@ -427,7 +427,7 @@ export default function RecordingDetail(
                     </button>{" "}
                   </>
                 ) : null}{" "}
-                {!isLocal.value ? (
+                {(
                   <>
                     {" "}
                     <button
@@ -473,18 +473,17 @@ export default function RecordingDetail(
                       </svg>{" "}
                     </button>{" "}
                   </>
-                ) : null}{" "}
+                )}{" "}
                 <button
-                  aria-label={isLocal.value ? "Delete" : "Move to bin"}
-                  title={isLocal.value ? "Delete" : "Move to bin"}
+                  aria-label={"Move to bin"}
+                  title={"Move to bin"}
                   className={[
                     "flex size-8 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-red-500 dark:hover:bg-white/5",
                   ]
                     .filter(Boolean)
                     .join(" ")}
                   onClick={eventHandler(() => {
-                    if (isLocal.value) pendingDeleteLocal.value = true;
-                    else pendingTrash.value = true;
+                    pendingTrash.value = true;
                   })}
                 >
                   {" "}
@@ -589,7 +588,7 @@ export default function RecordingDetail(
                     }
                   </React.Fragment>
                 ))}{" "}
-                {tagsStore.list.length > 0 && !isLocal.value ? (
+                {tagsStore.list.length > 0 ? (
                   <>
                     {" "}
                     <button
@@ -606,9 +605,7 @@ export default function RecordingDetail(
                     </button>{" "}
                   </>
                 ) : null}{" "}
-                {tagPickerOpen.value &&
-                tagsStore.list.length > 0 &&
-                !isLocal.value ? (
+                {tagPickerOpen.value && tagsStore.list.length > 0 ? (
                   <>
                     {" "}
                     <button
@@ -660,28 +657,6 @@ export default function RecordingDetail(
                   />{" "}
                 </>
               ) : null}{" "}
-              {pendingDeleteLocal.value ? (
-                <>
-                  {" "}
-                  <ConfirmDialog
-                    confirmLabel={"Delete"}
-                    danger={true}
-                    onconfirm={() => {
-                      pendingDeleteLocal.value = false;
-                      recordingsStore.deleteForever(recording.value.id);
-                      handleClose();
-                    }}
-                    onclose={() => (pendingDeleteLocal.value = false)}
-                    message={() => (
-                      <>
-                        {
-                          " Delete this recording? It has not been uploaded yet, this cannot be undone. "
-                        }
-                      </>
-                    )}
-                  />{" "}
-                </>
-              ) : null}{" "}
               {exportPicker.value ? (
                 <ExportFormatDialog
                   title={
@@ -721,7 +696,7 @@ export default function RecordingDetail(
                         >
                           {"On this phone"}
                         </button>
-                        {!isLocal.value ? (
+                        {!isLocal.value && !onboarding.isOffline ? (
                           <button
                             className="rounded-full px-4 py-2 text-sm font-medium text-gray-700 ring-1 ring-gray-200 transition hover:bg-gray-100 dark:text-gray-200 dark:ring-white/10 dark:hover:bg-white/5"
                             onClick={eventHandler(() => {
@@ -733,7 +708,9 @@ export default function RecordingDetail(
                           </button>
                         ) : null}
                         <p className="pt-1 text-center text-xs text-gray-400">
-                          {isLocal.value
+                          {onboarding.isOffline
+                            ? "Offline mode: transcription runs on this phone."
+                            : isLocal.value
                             ? "Not uploaded yet, so only this phone can transcribe it."
                             : "On this phone works offline, the server is usually more accurate."}
                         </p>
@@ -1290,10 +1267,8 @@ export default function RecordingDetail(
                   playbackEl.value = __value;
                 }}
                 favorite={recording.value.favorite}
-                onToggleFavorite={
-                  isLocal.value
-                    ? undefined
-                    : () => recordingsStore.toggleFavorite(recording.value.id)
+                onToggleFavorite={() =>
+                  recordingsStore.toggleFavorite(recording.value.id)
                 }
               />{" "}
             </div>{" "}

@@ -47,12 +47,6 @@ export default function RootLayout(
       if (onboarding.mode === null && page.url.pathname !== "/setup") {
         bootLog("root layout: no onboarding mode yet, redirecting to /setup");
         goto("/setup");
-      } else if (
-        onboarding.mode === "offline" &&
-        page.url.pathname !== "/setup/offline"
-      ) {
-        bootLog("root layout: offline mode, redirecting to /setup/offline");
-        goto("/setup/offline");
       }
     });
     reactiveEffect(() => {
@@ -68,10 +62,16 @@ export default function RootLayout(
       bootLog("root layout: auth.loading =", auth.loading);
     });
     reactiveEffect(() => {
-      if (isNativePlatform() && auth.user) syncStore.init();
+      // Also right after logging in from offline mode, so the phone's
+      // library starts uploading without waiting for an app restart.
+      if (isNativePlatform() && auth.user && !onboarding.isOffline) {
+        syncStore.init();
+        void syncStore.flush();
+      }
     });
     reactiveEffect(() => {
-      if (auth.user) realtimeStore.connect();
+      // Offline mode has no server to listen to.
+      if (auth.user && !onboarding.isOffline) realtimeStore.connect();
       else realtimeStore.disconnect();
       return () => realtimeStore.disconnect();
     });
