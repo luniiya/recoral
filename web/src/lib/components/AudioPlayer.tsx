@@ -858,7 +858,7 @@ export default function AudioPlayer(
                               ></button>{" "}
                               <div
                                 className={[
-                                  "absolute right-0 bottom-full z-20 mb-2 flex h-28 w-9 items-center justify-center rounded-full border border-gray-200/70 bg-white/90 p-2 shadow-lg backdrop-blur-lg dark:border-white/10 dark:bg-black/70",
+                                  "origin-bottom animate-pop-in absolute right-0 bottom-full z-20 mb-2 flex h-28 w-9 items-center justify-center rounded-full border border-gray-200/70 bg-white/90 p-2 shadow-lg backdrop-blur-lg dark:border-white/10 dark:bg-black/70",
                                   "rc-1kl7uug",
                                 ]
                                   .filter(Boolean)

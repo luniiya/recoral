@@ -3,6 +3,8 @@
 // same centered playhead and zoom feel as Waveform. Always curves, never
 // verdict text: this is a training tool, the user reads the shape.
 import React from "react";
+import { rootLook } from "$lib/rootLook";
+import type { LiveVoice } from "$lib/voice/liveVoice";
 import {
   state,
   derived,
@@ -17,7 +19,9 @@ import { recordingsStore } from "$lib/recordings";
 import { pitchRanges } from "$lib/voice/pitchRanges";
 
 interface Props {
-  recordingId: string;
+  recordingId?: string;
+  /** While recording: draw this live analysis instead, "now" near the right. */
+  live?: LiveVoice | null;
   currentTime?: number;
   playing?: boolean;
   audioEl?: HTMLAudioElement;
@@ -87,14 +91,15 @@ const GENDER_MASC = 0.4;
 
 // Pitch bands: pink feminine, grey androgynous, blue masculine.
 const BANDS = [
-  { key: "female", label: "Female", light: "rgba(255,120,150,0.30)", dark: "rgba(255,120,150,0.20)", text: "#e0457a" },
+  { key: "female", label: "Female", light: "rgba(255,120,150,0.30)", dark: "rgba(255,130,205,0.28)", text: "#e0457a" },
   { key: "androgynous", label: "Androgynous", light: "rgba(140,140,150,0.22)", dark: "rgba(160,160,170,0.18)", text: "#8a8a96" },
   { key: "male", label: "Male", light: "rgba(90,170,230,0.32)", dark: "rgba(90,170,230,0.22)", text: "#2f8bd0" },
 ] as const;
 
 export default function VoiceGraph(__incoming: Props) {
   return useComponent(__incoming, (__props, __scope) => {
-    let recordingId = prop<string>(__props, "recordingId", undefined, false),
+    let recordingId = prop<string>(__props, "recordingId", "", false),
+      live = prop<LiveVoice | null>(__props, "live", null, false),
       currentTime = prop<number>(__props, "currentTime", 0, false),
       playing = prop<boolean>(__props, "playing", false, false),
       audioEl = prop<Props["audioEl"]>(__props, "audioEl", undefined, false);
@@ -102,6 +107,8 @@ export default function VoiceGraph(__incoming: Props) {
     let result = state<VoiceResult | null>(null);
     let progress = state(0);
     let error = state<string | null>(null);
+    // F1/F2/F3 legend pill under the mouse: that line glows, the others dim.
+    let hoverSeries = state<number | null>(null);
     let metric = state<Metric>(
       (localStorage.getItem(METRIC_KEY) as Metric) || "pitch",
     );
@@ -112,6 +119,42 @@ export default function VoiceGraph(__incoming: Props) {
     let smoothTime = state(0);
 
     reactiveEffect(() => {
+      const lv = live.value;
+      if (!lv) return;
+      result.value = lv.result;
+      error.value = null;
+      progress.value = 0;
+      return lv.result.subscribe(() => {
+        progress.value = (progress.value + 1) % 1e9;
+      });
+    });
+    // Live "now": runs at a steady speed and gently speeds up or slows
+    // down to stay a hair behind the newest analysed audio, instead of
+    // snapping to each update (which made the scroll stutter). Big jumps
+    // (tab reopened mid-recording) snap.
+    reactiveEffect(() => {
+      const lv = live.value;
+      if (!lv) return;
+      const LAG = 0.06; // s behind the newest audio, so the line meets "now"
+      let lastNow = -1, at = 0, shown = -1, prev = performance.now();
+      let frame = requestAnimationFrame(function loop(ts) {
+        const dt = Math.min(0.1, (ts - prev) / 1000);
+        prev = ts;
+        if (lv.now !== lastNow) {
+          lastNow = lv.now;
+          at = ts;
+        }
+        const target = lastNow + Math.min(0.15, (ts - at) / 1000) - LAG;
+        if (shown < 0 || Math.abs(target - shown) > 1) shown = Math.max(0, target);
+        else shown += dt * Math.min(1.5, Math.max(0.5, 1 + (target - shown) * 4));
+        smoothTime.value = shown;
+        frame = requestAnimationFrame(loop);
+      });
+      return () => cancelAnimationFrame(frame);
+    });
+
+    reactiveEffect(() => {
+      if (live.value || !recordingId.value) return;
       const id = recordingId.value;
       let alive = true;
       result.value = null;
@@ -142,6 +185,7 @@ export default function VoiceGraph(__incoming: Props) {
     // when paused/seeking.
     reactiveEffect(() => {
       void currentTime.value;
+      if (live.value) return;
       if (!playing.value) {
         smoothTime.value = audioEl.value
           ? audioEl.value.currentTime
@@ -247,6 +291,7 @@ export default function VoiceGraph(__incoming: Props) {
       const width = viewportWidth.value;
       const t = smoothTime.value;
       const m = metric.value;
+      const hover = m === "resonance" ? hoverSeries.value : null;
       const ranges = pitchRanges.value;
       const scale = pps.value;
       if (!el || !width) return;
@@ -261,6 +306,7 @@ export default function VoiceGraph(__incoming: Props) {
       if (!r) return;
 
       const css = getComputedStyle(el);
+      void rootLook.version; // redraw on theme / accent change
       const dark = document.documentElement.classList.contains("dark");
       // The darker accent shade: the line sits on coloured bands.
       const accent =
@@ -269,7 +315,7 @@ export default function VoiceGraph(__incoming: Props) {
       const label = dark ? "rgba(255,255,255,0.4)" : "rgba(0,0,0,0.4)";
       const pad = 6;
       const plotH = height - pad * 2;
-      const mid = width / 2;
+      const mid = live.value ? width * 0.8 : width / 2;
       const hop = r.track.hop;
 
       // y mapping per metric
@@ -394,9 +440,18 @@ export default function VoiceGraph(__incoming: Props) {
       // Max gap (frames) still bridged by a line; longer gaps are breaks.
       const bridge = 8; // 80 ms
       const drawSeries = () => {
-        for (const s of series) {
+        const order = series.map((_, k) => k);
+        if (hover !== null) order.push(order.splice(hover, 1)[0]); // hovered on top
+        for (const k of order) {
+          const s = series[k];
+          ctx.save();
+          if (hover !== null && k !== hover) ctx.globalAlpha *= 0.2;
+          if (k === hover) {
+            ctx.shadowColor = s.color;
+            ctx.shadowBlur = 10;
+          }
           ctx.strokeStyle = s.color;
-          ctx.lineWidth = m === "resonance" ? 2 : 2.5;
+          ctx.lineWidth = k === hover ? 3.5 : m === "resonance" ? 2 : 2.5;
           ctx.lineJoin = "round";
           ctx.lineCap = "round";
           ctx.beginPath();
@@ -414,6 +469,7 @@ export default function VoiceGraph(__incoming: Props) {
             lastY = py;
           }
           ctx.stroke();
+          ctx.restore();
         }
       };
       // Played part solid, upcoming part faded, split exactly at the playhead.
@@ -521,23 +577,25 @@ export default function VoiceGraph(__incoming: Props) {
                   <span className="opacity-60">{"range"}</span>
                   {`${Math.round(pitchStats.value.q1)}–${Math.round(pitchStats.value.q3)}${pitchStats.value.unit === "%" ? "%" : ""}`}
                 </span>
-                <span
-                  className={pill + " flex items-center gap-1"}
-                  title={
-                    metric.value === "pitch"
-                      ? "Intonation: standard deviation of your pitch, how much it moves up and down. Higher sounds livelier, low sounds monotone."
-                      : "Standard deviation: how much it changes over the recording"
-                  }
-                >
-                  <span className="opacity-60">{"varies"}</span>
-                  {`±${Math.round(pitchStats.value.sd)}${pitchStats.value.unit}`}
-                </span>
               </div>
             ) : null}
             {metric.value === "resonance" ? (
               <div className="mr-auto flex gap-1">
                 {["F1", "F2", "F3"].map((f, k) => (
-                  <span key={f} className={pill + " flex items-center"} style={{ color: FORMANT_COLORS[k] }}>
+                  <span
+                    key={f}
+                    className={pill + " flex cursor-default items-center transition-[box-shadow,opacity] duration-200"}
+                    style={{
+                      color: FORMANT_COLORS[k],
+                      opacity: hoverSeries.value !== null && hoverSeries.value !== k ? 0.45 : 1,
+                      boxShadow:
+                        hoverSeries.value === k
+                          ? `0 0 0 1px ${FORMANT_COLORS[k]}, 0 0 14px ${FORMANT_COLORS[k]}88`
+                          : undefined,
+                    }}
+                    onMouseEnter={eventHandler(() => (hoverSeries.value = k))}
+                    onMouseLeave={eventHandler(() => (hoverSeries.value = null))}
+                  >
                     {f}
                   </span>
                 ))}
@@ -564,7 +622,7 @@ export default function VoiceGraph(__incoming: Props) {
                     className="fixed inset-0 z-10 cursor-default"
                     onClick={eventHandler(() => (menuOpen.value = false))}
                   />
-                  <div role="menu" className="card absolute top-full right-0 z-20 mt-1 w-40 overflow-hidden p-1.5">
+                  <div role="menu" className="origin-top-right animate-pop-in card absolute top-full right-0 z-20 mt-1 w-40 overflow-hidden p-1.5">
                     {METRICS.map((mt) => (
                       <button
                         key={mt.id}
@@ -628,7 +686,7 @@ export default function VoiceGraph(__incoming: Props) {
                   <div className="size-1.5 animate-pulse rounded-full bg-gray-300 dark:bg-gray-600" />
                 )}
               </div>
-            ) : progress.value < 1 ? (
+            ) : !live.value && progress.value < 1 ? (
               // Still analysing a long recording: the graph fills in from the
               // start, this shows how far along it is.
               <div className="absolute inset-x-0 bottom-0 h-0.5 bg-black/5 dark:bg-white/10">

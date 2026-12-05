@@ -91,6 +91,17 @@ class LiveTranscriber {
     private long lastPartialAt = 0;
     private long lastFinalEnd = 0;
 
+    // Live mode only decodes while someone is looking at the transcript
+    // (the Transcription tab is open), so recording for voice training
+    // doesn't burn the battery on Whisper. Speech is still cut into
+    // segments by the cheap VAD meanwhile and kept, so opening the tab
+    // catches up from the start. Never opened: nothing is decoded and the
+    // recording gets transcribed the normal way after upload.
+    private volatile boolean active;
+    private volatile boolean everActive;
+    private boolean whisperReady = false;
+    private final List<Object[]> pending = new ArrayList<>(); // {float[] samples, Long start}
+
     // Debug builds only: the exact 16kHz audio handed to the VAD/Whisper is
     // also written here, so it can be pulled off the device and compared.
     private java.io.OutputStream debugDump;
@@ -104,6 +115,13 @@ class LiveTranscriber {
         this.listener = listener;
         this.live = live;
         this.queue = live ? new LinkedBlockingQueue<>() : new LinkedBlockingQueue<>(16);
+        this.active = !live;
+        this.everActive = !live;
+    }
+
+    void setActive(boolean on) {
+        if (on) everActive = true;
+        active = on;
     }
 
     // Transcribing a whole saved file (FileTranscriber): same VAD + Whisper
@@ -207,7 +225,8 @@ class LiveTranscriber {
     private void run() {
         long t0 = System.currentTimeMillis();
         listener.onStatus("loading");
-        boolean ready = load();
+        boolean ready = loadVad();
+        if (ready && active) ready = ensureWhisper();
         Log.i(TAG, "Models " + (ready ? "loaded" : "FAILED to load") + " in " + (System.currentTimeMillis() - t0) + "ms");
         listener.onStatus(ready ? "ready" : "unavailable");
         try {
@@ -218,6 +237,12 @@ class LiveTranscriber {
                     break;
                 }
                 if (!ready) continue; // keep draining so memory can't grow
+                if (active && !whisperReady) {
+                    listener.onStatus("loading");
+                    ready = ensureWhisper();
+                    listener.onStatus(ready ? "ready" : "unavailable");
+                    if (!ready) continue;
+                }
                 process(chunk);
             }
         } catch (InterruptedException ignored) {
@@ -236,7 +261,31 @@ class LiveTranscriber {
         }
     }
 
-    private boolean load() {
+    private boolean ensureWhisper() {
+        if (whisperReady) return true;
+        try {
+            OfflineWhisperModelConfig whisper = new OfflineWhisperModelConfig();
+            whisper.setEncoder("asr/whisper-tiny/tiny-encoder.int8.onnx");
+            whisper.setDecoder("asr/whisper-tiny/tiny-decoder.int8.onnx");
+            whisper.setLanguage(""); // auto-detect, per segment
+            whisper.setTask("transcribe");
+            OfflineModelConfig model = new OfflineModelConfig();
+            model.setWhisper(whisper);
+            model.setTokens("asr/whisper-tiny/tiny-tokens.txt");
+            model.setModelType("whisper");
+            model.setNumThreads(live ? 2 : 4);
+            OfflineRecognizerConfig config = new OfflineRecognizerConfig();
+            config.setModelConfig(model);
+            recognizer = new OfflineRecognizer(assets, config);
+            whisperReady = true;
+            return true;
+        } catch (Throwable ex) {
+            Log.e(TAG, "Could not load Whisper", ex);
+            return false;
+        }
+    }
+
+    private boolean loadVad() {
         try {
             SileroVadModelConfig silero = new SileroVadModelConfig();
             silero.setModel("asr/silero_vad.onnx");
@@ -252,20 +301,6 @@ class LiveTranscriber {
             vadConfig.setSampleRate(ASR_RATE);
             vadConfig.setNumThreads(1);
             vad = new Vad(assets, vadConfig);
-
-            OfflineWhisperModelConfig whisper = new OfflineWhisperModelConfig();
-            whisper.setEncoder("asr/whisper-tiny/tiny-encoder.int8.onnx");
-            whisper.setDecoder("asr/whisper-tiny/tiny-decoder.int8.onnx");
-            whisper.setLanguage(""); // auto-detect, per segment
-            whisper.setTask("transcribe");
-            OfflineModelConfig model = new OfflineModelConfig();
-            model.setWhisper(whisper);
-            model.setTokens("asr/whisper-tiny/tiny-tokens.txt");
-            model.setModelType("whisper");
-            model.setNumThreads(live ? 2 : 4);
-            OfflineRecognizerConfig config = new OfflineRecognizerConfig();
-            config.setModelConfig(model);
-            recognizer = new OfflineRecognizer(assets, config);
             return true;
         } catch (Throwable ex) {
             Log.e(TAG, "Could not load live transcription models", ex);
@@ -309,7 +344,7 @@ class LiveTranscriber {
             inSpeech = false;
         }
         // Skip partials when we're falling behind, finals matter more.
-        if (live && inSpeech && historyEnd - lastPartialAt >= PARTIAL_EVERY && queue.size() < 4) {
+        if (live && active && whisperReady && pending.isEmpty() && inSpeech && historyEnd - lastPartialAt >= PARTIAL_EVERY && queue.size() < 4) {
             lastPartialAt = historyEnd;
             long from = Math.max(speechStart, historyEnd - MAX_PARTIAL);
             float[] samples = sliceHistory(from, historyEnd);
@@ -331,6 +366,15 @@ class LiveTranscriber {
             vadFill = 0;
         }
         vad.flush();
+        if (!everActive) {
+            // Nobody looked at the transcript: don't hold up saving to
+            // decode it, the server transcribes the file after upload.
+            while (!vad.empty()) vad.pop();
+            pending.clear();
+            return;
+        }
+        active = true;
+        if (!ensureWhisper()) return;
         drainFinals();
     }
 
@@ -338,16 +382,25 @@ class LiveTranscriber {
         while (!vad.empty()) {
             SpeechSegment seg = vad.front();
             vad.pop();
-            float[] samples = seg.getSamples();
-            long start = seg.getStart();
-            long end = start + samples.length;
-            Segment result = decode(samples, start, end);
-            lastFinalEnd = end;
+            pending.add(new Object[] { seg.getSamples(), seg.getStart() });
+            lastFinalEnd = seg.getStart() + seg.getSamples().length;
             inSpeech = vad.isSpeechDetected();
             if (inSpeech) {
-                speechStart = end;
+                speechStart = lastFinalEnd;
                 lastPartialAt = historyEnd;
             }
+        }
+        if (!active || !whisperReady) return;
+        // Oldest first, so opening the tab late fills the transcript in
+        // order. One per incoming chunk while catching up, so new audio
+        // keeps being segmented in between.
+        int budget = pending.size() > 1 && queue.size() > 0 ? 1 : pending.size();
+        while (budget-- > 0 && !pending.isEmpty()) {
+            Object[] p = pending.remove(0);
+            float[] samples = (float[]) p[0];
+            long start = (Long) p[1];
+            long end = start + samples.length;
+            Segment result = decode(samples, start, end);
             Log.i(TAG, "final " + start * 1000 / ASR_RATE + "-" + end * 1000 / ASR_RATE + "ms: " + (result == null ? "(none)" : "[" + result.lang + "] " + result.text));
             if (result == null) continue;
             synchronized (finals) {

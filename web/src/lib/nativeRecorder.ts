@@ -59,6 +59,15 @@ export interface RecoralRecorderPlugin {
     path: string;
   }): Promise<{ transcript: string; segments: TranscriptSegment[] }>;
   cancelFileTranscription(): Promise<void>;
+  // Whisper only runs while the Transcription tab is open; it catches up
+  // when opened (LiveTranscriber.setActive).
+  setTranscriptionActive(options: { active: boolean }): Promise<void>;
+  // Mic audio for the live Voice graph, as "voicePcm" events.
+  setLiveVoice(options: { enabled: boolean }): Promise<void>;
+  addListener(
+    eventName: "voicePcm",
+    listener: (event: { rate: number; data: string }) => void,
+  ): Promise<PluginListenerHandle>;
   addListener(
     eventName: "fileTranscriptProgress",
     listener: (event: { progress: number }) => void,

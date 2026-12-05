@@ -37,6 +37,7 @@ import LibraryPage from "./routes/(app)/(main)/library/Page";
 import TagsPage from "./routes/(app)/(main)/tags/Page";
 import LoginPage from "./routes/login/Page";
 import SetupPage from "./routes/setup/Page";
+import WelcomePage from "./routes/welcome/Page";
 function Application() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -56,6 +57,7 @@ function Application() {
       <Route element={<RootLayout children={() => <Outlet />} />}>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/setup" element={<SetupPage />} />
+        <Route path="/welcome" element={<WelcomePage />} />
         <Route
           path="*"
           element={
@@ -104,6 +106,12 @@ function Application() {
   );
 }
 startupMark("modules-evaluated");
+// No browser-style dragging of links and images (on the phone a long press
+// shows a grey URL ghost, which makes the app feel like a web page).
+document.addEventListener("dragstart", (e) => {
+  if ((e.target as Element | null)?.closest?.("a, img")) e.preventDefault();
+});
+
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <BrowserRouter>

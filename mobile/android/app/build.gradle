@@ -56,8 +56,8 @@ android {
         applicationId "com.recoral.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 5
-        versionName "0.4.0"
+        versionCode 6
+        versionName "0.5.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         // arm64 for real phones, x86_64 for the emulator. Dropping 32-bit ABIs
         // keeps sherpa-onnx's native libs from adding ~40MB more to the APK.

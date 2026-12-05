@@ -123,7 +123,7 @@ export default function ColorPicker(
                   ></button>{" "}
                   <div
                     className={[
-                      "card absolute top-full right-0 z-20 mt-2 w-56 p-4",
+                      "origin-top-right animate-pop-in card absolute top-full right-0 z-20 mt-2 w-56 p-4",
                       "rc-1a3v2x2",
                     ]
                       .filter(Boolean)

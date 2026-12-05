@@ -17,6 +17,7 @@ import AudioPlayer from "./AudioPlayer";
 import ConfirmDialog from "./ConfirmDialog";
 import Dialog from "./Dialog";
 import { onboarding } from "$lib/onboarding";
+import { segmentedIndicator } from "$lib/motion";
 import ExportFormatDialog from "./ExportFormatDialog";
 import Toggle from "./Toggle";
 import FadeScroll from "./FadeScroll";
@@ -80,6 +81,15 @@ export default function RecordingDetail(
       computeVisibleTags(recording.value.tagIds, tagsStore.list),
     );
     let activeTab = state<"audio" | "transcription" | "voice">("audio");
+    // Which way the tab content slides in: from the side of the tab tapped.
+    const TAB_ORDER = ["audio", "transcription", "voice"] as const;
+    let tabFrom = state<"left" | "right" | null>(null);
+    function setTab(t: "audio" | "transcription" | "voice") {
+      if (t === activeTab.value) return;
+      tabFrom.value = TAB_ORDER.indexOf(t) > TAB_ORDER.indexOf(activeTab.value) ? "right" : "left";
+      activeTab.value = t;
+    }
+    const tabsIndicator = segmentedIndicator();
     // Turning Voice analysis off in settings while on the tab falls back to Audio.
     reactiveEffect(() => {
       if (activeTab.value === "voice" && !voicePreference.enabled)
@@ -821,7 +831,15 @@ export default function RecordingDetail(
             >
               {" "}
               <div
-                className={["flex-1 overflow-y-auto px-5 py-6"]
+                key={activeTab.value}
+                className={[
+                  "flex-1 overflow-y-auto px-3 py-4 md:px-5 md:py-6",
+                  tabFrom.value === "right"
+                    ? "animate-tab-in-right"
+                    : tabFrom.value === "left"
+                      ? "animate-tab-in-left"
+                      : "",
+                ]
                   .filter(Boolean)
                   .join(" ")}
               >
@@ -1198,54 +1216,56 @@ export default function RecordingDetail(
                   ) : null}{" "}
                 </div>{" "}
                 <div
+                  ref={tabsIndicator}
                   className={[
-                    "inline-flex shrink-0 rounded-full bg-black/5 p-1 dark:bg-white/10",
+                    "relative inline-flex shrink-0 rounded-full bg-black/5 p-1 dark:bg-white/10",
                   ]
                     .filter(Boolean)
                     .join(" ")}
                 >
-                  {" "}
+                  <span className="tab-indicator pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-accent-500 shadow-sm" />
                   <button
+                    data-active={activeTab.value === "audio" || undefined}
                     className={[
-                      "rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4\n\t\t\t\t\t\t" +
+                      "relative z-10 rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4\n\t\t\t\t\t\t" +
                         textValue(
                           activeTab.value === "audio"
-                            ? "bg-accent-500 text-white"
+                            ? "text-white"
                             : "text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white",
                         ),
                     ]
                       .filter(Boolean)
                       .join(" ")}
-                    onClick={eventHandler(() => (activeTab.value = "audio"))}
+                    onClick={eventHandler(() => setTab("audio"))}
                   >
                     {" Audio "}
                   </button>{" "}
                   <button
+                    data-active={activeTab.value === "transcription" || undefined}
                     className={[
-                      "rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4\n\t\t\t\t\t\t" +
+                      "relative z-10 rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4\n\t\t\t\t\t\t" +
                         textValue(
                           activeTab.value === "transcription"
-                            ? "bg-accent-500 text-white"
+                            ? "text-white"
                             : "text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white",
                         ),
                     ]
                       .filter(Boolean)
                       .join(" ")}
-                    onClick={eventHandler(
-                      () => (activeTab.value = "transcription"),
-                    )}
+                    onClick={eventHandler(() => setTab("transcription"))}
                   >
                     {" Transcription "}
                   </button>{" "}
                   {voicePreference.enabled ? (
                     <button
+                      data-active={activeTab.value === "voice" || undefined}
                       className={
-                        "rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4 " +
+                        "relative z-10 rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4 " +
                         (activeTab.value === "voice"
-                          ? "bg-accent-500 text-white"
+                          ? "text-white"
                           : "text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white")
                       }
-                      onClick={eventHandler(() => (activeTab.value = "voice"))}
+                      onClick={eventHandler(() => setTab("voice"))}
                     >
                       {"Voice"}
                     </button>

@@ -1,5 +1,6 @@
 /* @refresh reset */
 import React from "react";
+import { segmentedIndicator } from "$lib/motion";
 import { prop, useComponent, eventHandler, textValue } from "$lib/reactivity";
 interface Tab {
   value: string;
@@ -20,6 +21,7 @@ export default function Tabs(
     let tabs = prop<Props["tabs"]>(__props, "tabs", undefined, false),
       active = prop<Props["active"]>(__props, "active", undefined, false),
       onselect = prop<Props["onselect"]>(__props, "onselect", undefined, false);
+    const indicator = segmentedIndicator();
     return {
       render: () => (
         <>
@@ -30,12 +32,14 @@ export default function Tabs(
                      both owned by the caller, so it works equally for a local state toggle
                      or for navigation-backed tabs (onselect calling goto()).  */}{" "}
           <div
+            ref={indicator}
             className={[
-              "inline-flex rounded-full bg-black/5 p-1 dark:bg-white/10",
+              "relative inline-flex rounded-full bg-black/5 p-1 dark:bg-white/10",
             ]
               .filter(Boolean)
               .join(" ")}
           >
+            <span className="tab-indicator pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-accent-500 shadow-sm" />
             {" "}
             {tabs.value.map((tab, __index) => (
               <React.Fragment key={tab.value}>
@@ -44,11 +48,12 @@ export default function Tabs(
                     {" "}
                     <button
                       type={"button"}
+                      data-active={active.value === tab.value || undefined}
                       className={[
-                        "rounded-full px-4 py-1.5 text-sm font-medium transition\n\t\t\t\t" +
+                        "relative z-10 rounded-full px-4 py-1.5 text-sm font-medium transition\n\t\t\t\t" +
                           textValue(
                             active.value === tab.value
-                              ? "bg-accent-500 text-white"
+                              ? "text-white"
                               : "text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white",
                           ),
                       ]

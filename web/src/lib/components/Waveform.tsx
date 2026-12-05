@@ -1,5 +1,6 @@
 /* @refresh reset */
 import React from "react";
+import { rootLook } from "$lib/rootLook";
 import {
   state,
   derived,
@@ -135,6 +136,7 @@ export default function Waveform(
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
       const css = getComputedStyle(el);
+      void rootLook.version; // redraw on theme / accent change
       const dark = document.documentElement.classList.contains("dark");
       const played = css.getPropertyValue("--accent-500").trim() || "#e2664a";
       const upcoming = dark ? "#4b5563" : "#d1d5db"; // gray-600 / gray-300

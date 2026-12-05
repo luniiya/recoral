@@ -10,6 +10,7 @@ import { liveTranscriptionPreference } from "./liveTranscriptionPreference";
 import { isNativePlatform } from "./platform";
 import { recordingsStore } from "./recordings";
 import { syncStore } from "./sync";
+import { createLiveVoice, tapStream, type LiveVoice } from "./voice/liveVoice";
 // Shared so both the desktop record button (on the Recordings page itself)
 // and the mobile floating record button (in the layout, next to the search
 // bar) drive the exact same in-progress recording, not two separate ones.
@@ -33,6 +34,67 @@ let liveSegments = state<TranscriptSegment[]>([]);
 let livePartial = state("");
 let liveStatus = state<LiveTranscriptStatus | "off">("off");
 let transcriptListeners: PluginListenerHandle[] = [];
+// Live voice analysis, only while the recording panel's Voice tab is open.
+// One per recording: closing the tab stops the audio feed, reopening jumps
+// ahead to the current time, so the graph keeps the recording's timeline.
+let liveVoice = state<LiveVoice | null>(null);
+let voiceOn = false;
+let voiceFeedStop: (() => void) | null = null;
+
+function base64ToFloat(data: string): Float32Array {
+  const bin = atob(data);
+  const out = new Float32Array(bin.length >> 1);
+  for (let i = 0; i < out.length; i++) {
+    let v = bin.charCodeAt(2 * i) | (bin.charCodeAt(2 * i + 1) << 8);
+    if (v & 0x8000) v -= 0x10000;
+    out[i] = v / 32768;
+  }
+  return out;
+}
+
+async function setLiveVoice(on: boolean) {
+  if (on === voiceOn) return;
+  voiceOn = on;
+  if (!on) {
+    voiceFeedStop?.();
+    voiceFeedStop = null;
+    return;
+  }
+  if (!isRecording.value) {
+    voiceOn = false;
+    return;
+  }
+  if (!liveVoice.value) liveVoice.value = createLiveVoice();
+  const lv = liveVoice.value;
+  lv.skipTo(elapsedSeconds.value);
+  if (isNativePlatform()) {
+    const handle = await RecoralRecorder.addListener("voicePcm", (ev) => lv.push(base64ToFloat(ev.data), ev.rate));
+    await RecoralRecorder.setLiveVoice({ enabled: true });
+    voiceFeedStop = () => {
+      void handle.remove();
+      void RecoralRecorder.setLiveVoice({ enabled: false });
+    };
+  } else if (recordingStream.value) {
+    voiceFeedStop = await tapStream(recordingStream.value, (s, rate) => lv.push(s, rate));
+  }
+  if (!voiceOn) {
+    // turned off while starting
+    voiceFeedStop?.();
+    voiceFeedStop = null;
+  }
+}
+
+function endLiveVoice() {
+  voiceFeedStop?.();
+  voiceFeedStop = null;
+  voiceOn = false;
+  liveVoice.value?.dispose();
+  liveVoice.value = null;
+}
+
+function setTranscriptionActive(on: boolean) {
+  if (isNativePlatform() && isRecording.value) void RecoralRecorder.setTranscriptionActive({ active: on });
+}
 let mediaRecorder: MediaRecorder | null = null;
 let chunks: Blob[] = [];
 let timerHandle: ReturnType<typeof setInterval> | null = null;
@@ -141,11 +203,13 @@ async function stop() {
   return stopWeb();
 }
 function stopWeb() {
+  endLiveVoice();
   mediaRecorder?.stop();
   isRecording.value = false;
   if (timerHandle) clearInterval(timerHandle);
 }
 async function stopNative() {
+  endLiveVoice();
   isRecording.value = false;
   if (timerHandle) clearInterval(timerHandle);
   if (amplitudeHandle) clearInterval(amplitudeHandle);
@@ -233,6 +297,11 @@ export const liveRecordingStore = {
   get liveStatus() {
     return liveStatus.value;
   },
+  get liveVoice() {
+    return liveVoice.value;
+  },
+  setLiveVoice,
+  setTranscriptionActive,
   start,
   stop,
   toggle,

@@ -1,5 +1,7 @@
 /* @refresh reset */
 import React from "react";
+import { rememberMorphOrigin } from "$lib/motion";
+import { keyboardStore } from "$lib/keyboard";
 import {
   state,
   derived,
@@ -690,7 +692,9 @@ export default function MainLayout(
                   .join(" ")}
               >
                 {" "}
-                {children.value()}{" "}
+                <div key={page.url.pathname} className="h-full animate-fade-in">
+                  {children.value()}
+                </div>{" "}
               </main>{" "}
             </div>{" "}
           </div>{" "}
@@ -731,7 +735,12 @@ export default function MainLayout(
               {" "}
               <div
                 className={[
-                  "fixed inset-x-0 bottom-[calc(5rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom)))] z-20 flex items-center gap-2 px-4 md:hidden",
+                  "fixed inset-x-0 z-20 flex items-center gap-2 px-4 transition-[bottom] duration-200 md:hidden",
+                  // Above the navbar normally; right above the keyboard
+                  // while typing, since the navbar hides then.
+                  keyboardStore.open
+                    ? "bottom-2"
+                    : "bottom-[calc(5rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom)))]",
                   "rc-pmwvow",
                 ]
                   .filter(Boolean)
@@ -768,7 +777,10 @@ export default function MainLayout(
                       ]
                         .filter(Boolean)
                         .join(" ")}
-                      onClick={eventHandler(() => liveRecordingStore.toggle())}
+                      onClick={eventHandler((e) => {
+                        if (!liveRecordingStore.isRecording) rememberMorphOrigin(e.currentTarget);
+                        liveRecordingStore.toggle();
+                      })}
                     >
                       {" "}
                       {liveRecordingStore.isRecording ? (

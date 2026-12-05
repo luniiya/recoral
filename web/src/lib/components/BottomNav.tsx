@@ -5,6 +5,7 @@ import { page } from "$lib/router";
 import { auth } from "$lib/auth";
 import { navIcons } from "$lib/navIcons";
 import { tabTapStore } from "$lib/tabTap";
+import { keyboardStore } from "$lib/keyboard";
 import Avatar from "./Avatar";
 export type BottomNavHandle = {};
 export default function BottomNav(
@@ -33,7 +34,9 @@ export default function BottomNav(
               // Material 3 navigation bar's pill indicator behind the active tab's
               // icon, but on the same white/black surface + divider as the top
               // bar, a tinted bar clashed with everything else on screen.
-              "fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-gray-200 bg-white pb-[var(--safe-area-inset-bottom,env(safe-area-inset-bottom))] md:hidden dark:border-white/10 dark:bg-black",
+              "fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-gray-200 bg-white pb-[var(--safe-area-inset-bottom,env(safe-area-inset-bottom))] transition-[translate,opacity] duration-200 md:hidden dark:border-white/10 dark:bg-black",
+              // Out of the way while typing (keyboard up).
+              keyboardStore.open ? "pointer-events-none translate-y-full opacity-0" : "",
             ]
               .filter(Boolean)
               .join(" ")}
@@ -68,7 +71,7 @@ export default function BottomNav(
                           "flex h-8 w-16 items-center justify-center rounded-full transition-colors duration-200 " +
                             textValue(
                               isActive(item.href)
-                                ? "bg-accent-500/20 text-accent-700 dark:bg-accent-400/25 dark:text-accent-400"
+                                ? "animate-nav-pill bg-accent-500/20 text-accent-700 dark:bg-accent-400/25 dark:text-accent-400"
                                 : "",
                             ),
                         ]
@@ -82,7 +85,9 @@ export default function BottomNav(
                         strokeWidth={item.stroke ? "1.8" : "0"}
                         strokeLinecap={"round"}
                         strokeLinejoin={"round"}
-                        className={["size-6"].filter(Boolean).join(" ")}
+                        className={
+                          "size-6 " + (isActive(item.href) ? "animate-bounce-once" : "")
+                        }
                       >
                         {" "}
                         <path d={item.path}></path>{" "}
@@ -111,7 +116,7 @@ export default function BottomNav(
                       "flex h-8 w-16 items-center justify-center rounded-full transition-colors duration-200 " +
                         textValue(
                           page.url.pathname === "/account"
-                            ? "bg-accent-500/20 dark:bg-accent-400/25"
+                            ? "animate-nav-pill bg-accent-500/20 dark:bg-accent-400/25"
                             : "",
                         ),
                     ]

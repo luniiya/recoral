@@ -1,4 +1,5 @@
 /* @refresh reset */
+import { page } from "$lib/router";
 import React from "react";
 import { prop, useComponent, type Snippet } from "$lib/reactivity";
 import AvatarMenu from "$lib/components/AvatarMenu";
@@ -53,7 +54,12 @@ export default function BareLayout(
                 .join(" ")}
             >
               {" "}
-              {children.value()}{" "}
+              <div
+                key={page.url.pathname}
+                className="flex min-h-0 flex-1 animate-fade-in flex-col"
+              >
+                {children.value()}
+              </div>{" "}
             </div>{" "}
           </div>{" "}
           <BottomNav />

@@ -287,6 +287,46 @@ public class RecorderPlugin extends com.getcapacitor.Plugin {
         call.resolve(ret);
     }
 
+    // Whisper only runs while the Transcription tab is open (see
+    // LiveTranscriber.setActive), it catches up when opened.
+    @PluginMethod
+    public void setTranscriptionActive(PluginCall call) {
+        if (service != null) service.setTranscriptionActive(Boolean.TRUE.equals(call.getBoolean("active", false)));
+        call.resolve();
+    }
+
+    // Streams the mic audio to JS as "voicePcm" events (base64 16-bit mono,
+    // ~11-16 kHz) for the live Voice graph, only while that tab is open.
+    // Averaged down by an integer factor first: 4x less to send, and voice
+    // analysis only needs up to ~5.5 kHz.
+    @PluginMethod
+    public void setLiveVoice(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        if (service != null) {
+            service.setVoiceTap(on ? (pcm, length, rate) -> {
+                int k = Math.max(1, Math.round(rate / 11025f));
+                int n = length / 2 / k;
+                if (n == 0) return;
+                byte[] out = new byte[n * 2];
+                for (int o = 0; o < n; o++) {
+                    int sum = 0;
+                    for (int j = 0; j < k; j++) {
+                        int i = (o * k + j) * 2;
+                        sum += (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8));
+                    }
+                    int v = sum / k;
+                    out[2 * o] = (byte) v;
+                    out[2 * o + 1] = (byte) (v >> 8);
+                }
+                JSObject data = new JSObject();
+                data.put("rate", rate / k);
+                data.put("data", android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP));
+                notifyListeners("voicePcm", data);
+            } : null);
+        }
+        call.resolve();
+    }
+
     @PluginMethod
     public void getCurrentAmplitude(PluginCall call) {
         JSObject ret = new JSObject();

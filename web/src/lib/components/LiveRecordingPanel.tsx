@@ -1,6 +1,9 @@
 /* @refresh reset */
 import React from "react";
-import { prop, useComponent, eventHandler, Input, state } from "$lib/reactivity";
+import { morphFromOrigin } from "$lib/motion";
+import { prop, useComponent, eventHandler, Input, state, reactiveEffect } from "$lib/reactivity";
+import { voicePreference } from "$lib/voicePreference";
+import VoiceGraph from "./VoiceGraph";
 import { liveRecordingStore } from "$lib/liveRecording";
 import LiveTranscript from "./LiveTranscript";
 import Tabs from "./Tabs";
@@ -35,7 +38,20 @@ export default function LiveRecordingPanel(
       ),
       saving = prop<Props["saving"]>(__props, "saving", undefined, false),
       onStop = prop<Props["onStop"]>(__props, "onStop", undefined, false);
-    let liveTab = state<"audio" | "transcription">("audio");
+    type LiveTab = "audio" | "transcription" | "voice";
+    let liveTab = state<LiveTab>("audio");
+    // Only compute what's on screen: Whisper runs while Transcription is
+    // open (and catches up when opened), the voice analysis while Voice is.
+    reactiveEffect(() => {
+      const tab = liveTab.value;
+      void liveRecordingStore.isRecording;
+      liveRecordingStore.setTranscriptionActive(tab === "transcription");
+      void liveRecordingStore.setLiveVoice(tab === "voice" && voicePreference.enabled);
+    });
+    reactiveEffect(() => () => {
+      liveRecordingStore.setTranscriptionActive(false);
+      void liveRecordingStore.setLiveVoice(false);
+    });
     function formatDuration(totalSeconds: number) {
       const minutes = Math.floor(totalSeconds / 60);
       const seconds = Math.floor(totalSeconds % 60);
@@ -109,9 +125,10 @@ export default function LiveRecordingPanel(
               </>
             ) : null}{" "}
             <div
+              data-voice-card
               className={[
                 "mx-5 my-4 flex min-h-0 flex-1 flex-col items-center gap-4 overflow-hidden rounded-2xl bg-accent-50 dark:bg-accent-500/10",
-                !saving.value && liveRecordingStore.liveStatus !== "off"
+                !saving.value && (liveRecordingStore.liveStatus !== "off" || voicePreference.enabled)
                   ? "justify-between"
                   : "justify-center",
               ]
@@ -138,7 +155,7 @@ export default function LiveRecordingPanel(
                     {"Saving…"}
                   </p>{" "}
                 </>
-              ) : liveRecordingStore.liveStatus !== "off" ? (
+              ) : liveRecordingStore.liveStatus !== "off" || voicePreference.enabled ? (
                 <>
                   {/* Same Audio / Transcription split as a saved recording's
                       detail panel (RecordingDetail), switcher at the bottom. */}
@@ -152,6 +169,10 @@ export default function LiveRecordingPanel(
                         {"Recording…"}
                       </p>
                     </div>
+                  ) : liveTab.value === "voice" ? (
+                    <div className="flex min-h-0 w-full flex-1 px-3 pt-4 md:px-5">
+                      <VoiceGraph live={liveRecordingStore.liveVoice} />
+                    </div>
                   ) : (
                     <div className="flex min-h-0 w-full flex-1 flex-col pt-5">
                       <LiveTranscript />
@@ -161,11 +182,14 @@ export default function LiveRecordingPanel(
                     <Tabs
                       tabs={[
                         { value: "audio", label: "Audio" },
-                        { value: "transcription", label: "Transcription" },
+                        ...(liveRecordingStore.liveStatus !== "off"
+                          ? [{ value: "transcription", label: "Transcription" }]
+                          : []),
+                        ...(voicePreference.enabled ? [{ value: "voice", label: "Voice" }] : []),
                       ]}
                       active={liveTab.value}
                       onselect={(value) =>
-                        (liveTab.value = value as "audio" | "transcription")
+                        (liveTab.value = value as LiveTab)
                       }
                     />
                   </div>
@@ -199,6 +223,7 @@ export default function LiveRecordingPanel(
                 >
                   {" "}
                   <button
+                    ref={morphFromOrigin}
                     aria-label={"Stop recording"}
                     title={"Stop recording"}
                     className={[

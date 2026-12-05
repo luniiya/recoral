@@ -48,7 +48,7 @@ export default function Toggle(
             {" "}
             <span
               className={[
-                "absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform",
+                "absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)]",
                 checked.value ? "translate-x-5" : "",
               ]
                 .filter(Boolean)

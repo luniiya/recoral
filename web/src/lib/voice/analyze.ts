@@ -295,7 +295,13 @@ export interface VoiceAnalyzer {
   step(count: number): { from: number; to: number; done: boolean };
 }
 
-export function createAnalyzer(pcm: Float32Array, rate: number): VoiceAnalyzer {
+export interface AnalyzerOptions {
+  /** Loudness reference (frame RMS) from outside: live analysis looks at a
+   * few seconds at a time, too little to tell the voice from the room. */
+  levels?: { loud: number; floor: number };
+}
+
+export function createAnalyzer(pcm: Float32Array, rate: number, opts: AnalyzerOptions = {}): VoiceAnalyzer {
   const hop = Math.round(rate * HOP_SECONDS);
   const frames = Math.max(0, Math.floor((pcm.length - 1) / hop) + 1);
   const pitchWin = Math.round(rate * 0.04); // 40 ms: two periods of 50 Hz
@@ -327,8 +333,8 @@ export function createAnalyzer(pcm: Float32Array, rate: number): VoiceAnalyzer {
   // under 6 dB above it is ignored. Capped at 20 dB under the loud parts so
   // quiet speech always stays in, even when there's little silence.
   const sorted = Array.from(rms).sort((x, y) => x - y);
-  const loud = sorted[Math.floor(sorted.length * 0.95)] || 0;
-  const floor = sorted[Math.floor(sorted.length * 0.1)] || 0;
+  const loud = opts.levels?.loud ?? (sorted[Math.floor(sorted.length * 0.95)] || 0);
+  const floor = opts.levels?.floor ?? (sorted[Math.floor(sorted.length * 0.1)] || 0);
   const gate = Math.max(loud * 0.01, Math.min(floor * 2, loud * 0.1));
 
   const qualityWin = Math.round(rate * 0.08);
@@ -414,8 +420,8 @@ export function createAnalyzer(pcm: Float32Array, rate: number): VoiceAnalyzer {
 }
 
 /** Whole-recording convenience wrapper (tests, small inputs). */
-export function analyze(pcm: Float32Array, rate: number): VoiceTrack & { gender: Float32Array } {
-  const an = createAnalyzer(pcm, rate);
+export function analyze(pcm: Float32Array, rate: number, opts?: AnalyzerOptions): VoiceTrack & { gender: Float32Array } {
+  const an = createAnalyzer(pcm, rate, opts);
   while (!an.step(1 << 30).done) {}
   return { ...an.track, gender: an.gender };
 }

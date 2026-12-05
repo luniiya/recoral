@@ -15,6 +15,7 @@ import LiveRecordingPanel from "$lib/components/LiveRecordingPanel";
 import PullToRefresh from "$lib/components/PullToRefresh";
 import RecordingCard from "$lib/components/RecordingCard";
 import RecordingDetail from "$lib/components/RecordingDetail";
+import { slideClose, rememberMorphOrigin } from "$lib/motion";
 import Scrubber from "$lib/components/Scrubber";
 import VirtualTimeline from "$lib/components/VirtualTimeline";
 import { buildScrubberSegments, buildTimeline } from "$lib/dateGroups";
@@ -156,7 +157,10 @@ export default function RecordingsPage(
                       ]
                         .filter(Boolean)
                         .join(" ")}
-                      onClick={eventHandler(() => liveRecordingStore.toggle())}
+                      onClick={eventHandler((e) => {
+                        if (!liveRecordingStore.isRecording) rememberMorphOrigin(e.currentTarget);
+                        liveRecordingStore.toggle();
+                      })}
                     >
                       {" "}
                       {liveRecordingStore.isRecording ? (
@@ -307,7 +311,7 @@ export default function RecordingsPage(
                 {" "}
                 <div
                   className={[
-                    "fixed inset-0 z-40 bg-white dark:bg-black md:static md:inset-auto md:z-auto md:min-w-0 md:flex-1 md:border-l md:border-gray-200 md:dark:border-white/10",
+                    "animate-rise-in fixed inset-0 z-40 bg-white dark:bg-black md:static md:inset-auto md:z-auto md:min-w-0 md:flex-1 md:border-l md:border-gray-200 md:dark:border-white/10",
                   ]
                     .filter(Boolean)
                     .join(" ")}
@@ -328,8 +332,9 @@ export default function RecordingsPage(
                   <>
                     {" "}
                     <div
+ data-detail-screen
                       className={[
-                        "fixed inset-0 z-40 bg-white dark:bg-black md:static md:inset-auto md:z-auto md:min-w-0 md:flex-1 md:border-l md:border-gray-200 md:dark:border-white/10",
+                        "screen-in fixed inset-0 z-40 bg-white dark:bg-black md:static md:inset-auto md:z-auto md:min-w-0 md:flex-1 md:border-l md:border-gray-200 md:dark:border-white/10",
                       ]
                         .filter(Boolean)
                         .join(" ")}
@@ -337,7 +342,7 @@ export default function RecordingsPage(
                       {" "}
                       <RecordingDetail
                         recording={selectedRecording.value}
-                        onclose={() => (selectedId.value = null)}
+                        onclose={() => slideClose(() => (selectedId.value = null))}
                         ref={__scope.ref(7602, (__el) => {
                           vim.detailRef = __el ?? undefined;
                         })}

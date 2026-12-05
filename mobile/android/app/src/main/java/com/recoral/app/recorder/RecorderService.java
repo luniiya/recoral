@@ -66,6 +66,24 @@ public class RecorderService extends Service {
     private FlacFileWriter writer;
     private LiveTranscriber transcriber;
     private LiveTranscriber.Listener transcriptListener;
+    private volatile boolean transcriptionActive = false;
+
+    // Raw audio for the live Voice graph, only set while that tab is open.
+    public interface PcmTap {
+        void onPcm(byte[] pcm, int length, int sampleRate);
+    }
+
+    private volatile PcmTap voiceTap;
+
+    public void setVoiceTap(PcmTap tap) {
+        voiceTap = tap;
+    }
+
+    public void setTranscriptionActive(boolean on) {
+        transcriptionActive = on;
+        LiveTranscriber t = transcriber;
+        if (t != null) t.setActive(on);
+    }
     private Thread captureThread;
     private volatile boolean capturing = false;
     private volatile boolean paused = false;
@@ -161,12 +179,15 @@ public class RecorderService extends Service {
             if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
                 transcriber.setDebugDump(new File(getCacheDir(), "debug-asr-16k.pcm"));
             }
+            transcriber.setActive(transcriptionActive);
             transcriber.start();
         }
 
         capturing = true;
         paused = false;
-        final int readBytes = sampleRate / 10 * 2; // 100ms per read
+        // 50ms per read: the live Voice graph shows each read, so this is
+        // most of its delay. The writer and transcriber take any size.
+        final int readBytes = sampleRate / 20 * 2;
         captureThread = new Thread(() -> captureLoop(readBytes), "recoral-capture");
         captureThread.setPriority(Thread.MAX_PRIORITY);
         captureThread.start();
@@ -206,6 +227,8 @@ public class RecorderService extends Service {
             lastPeak = Math.min(1.0, peak / 32767.0);
             LiveTranscriber t = transcriber;
             if (t != null) t.feedPcm16(buffer, n, captureSampleRate);
+            PcmTap tap = voiceTap;
+            if (tap != null) tap.onPcm(buffer, n, captureSampleRate);
         }
     }
 
@@ -289,6 +312,8 @@ public class RecorderService extends Service {
     }
 
     public StopResult stopRecording() {
+        voiceTap = null;
+        transcriptionActive = false;
         if (status == RecordingStatus.INACTIVE || audioRecord == null) {
             throw new IllegalStateException("No active recording to stop.");
         }
@@ -317,6 +342,8 @@ public class RecorderService extends Service {
     }
 
     public void cancelRecording() {
+        voiceTap = null;
+        transcriptionActive = false;
         stopCapture();
         if (writer != null) {
             writer.abort();

@@ -37,6 +37,16 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(LocalDbPlugin.class);
         registerPlugin(com.recoral.app.downloads.DownloadsPlugin.class);
         super.onCreate(savedInstanceState);
+        // A long press on a link or image would otherwise start Chromium's
+        // own link drag / context menu (a grey "http://localhost/..." ghost),
+        // which gives away that this is a web page. Swallow it everywhere
+        // except text fields, where long press still selects text. Touch
+        // events still reach the page, so the app's own hold-to-select works.
+        android.webkit.WebView webView = getBridge().getWebView();
+        webView.setOnLongClickListener(v -> {
+            int type = webView.getHitTestResult().getType();
+            return type != android.webkit.WebView.HitTestResult.EDIT_TEXT_TYPE;
+        });
         startupMark("bridge-created", System.currentTimeMillis());
     }
 }

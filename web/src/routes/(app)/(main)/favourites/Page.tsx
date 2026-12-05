@@ -13,6 +13,7 @@ import FloatingVolumeControl from "$lib/components/FloatingVolumeControl";
 import PullToRefresh from "$lib/components/PullToRefresh";
 import RecordingCard from "$lib/components/RecordingCard";
 import RecordingDetail from "$lib/components/RecordingDetail";
+import { slideClose } from "$lib/motion";
 import Scrubber from "$lib/components/Scrubber";
 import VirtualTimeline from "$lib/components/VirtualTimeline";
 import { buildScrubberSegments, buildTimeline } from "$lib/dateGroups";
@@ -204,8 +205,9 @@ export default function FavouritesPage(
               <>
                 {" "}
                 <div
+ data-detail-screen
                   className={[
-                    "fixed inset-0 z-40 bg-white dark:bg-black md:static md:inset-auto md:z-auto md:min-w-0 md:flex-1 md:border-l md:border-gray-200 md:dark:border-white/10",
+                    "screen-in fixed inset-0 z-40 bg-white dark:bg-black md:static md:inset-auto md:z-auto md:min-w-0 md:flex-1 md:border-l md:border-gray-200 md:dark:border-white/10",
                   ]
                     .filter(Boolean)
                     .join(" ")}
@@ -213,7 +215,7 @@ export default function FavouritesPage(
                   {" "}
                   <RecordingDetail
                     recording={selectedRecording.value}
-                    onclose={() => (selectedId.value = null)}
+                    onclose={() => slideClose(() => (selectedId.value = null))}
                     ref={__scope.ref(4735, (__el) => {
                       vim.detailRef = __el ?? undefined;
                     })}

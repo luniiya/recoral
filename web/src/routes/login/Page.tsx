@@ -126,15 +126,19 @@ export default function LoginPage(
       }
       submitting.value = true;
       try {
-        if (needsSetup.value || mode.value === "register")
+        if (needsSetup.value || mode.value === "register") {
           await auth.register(
             username.value,
             password.value,
             email.value,
             accentHue.value,
           );
-        else await auth.login(identifier.value, password.value);
-        goto("/");
+          // New account: ask once about the opt-in voice analysis.
+          goto("/welcome");
+        } else {
+          await auth.login(identifier.value, password.value);
+          goto("/");
+        }
       } catch (err) {
         error.value = (err as Error).message;
       } finally {

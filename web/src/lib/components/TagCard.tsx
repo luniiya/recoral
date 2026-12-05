@@ -145,7 +145,7 @@ export default function TagCard(
                             ></button>{" "}
                             <div
                               className={[
-                                "card absolute top-full left-0 z-20 mt-2 w-64 p-4",
+                                "origin-top-left animate-pop-in card absolute top-full left-0 z-20 mt-2 w-64 p-4",
                               ]
                                 .filter(Boolean)
                                 .join(" ")}
@@ -356,7 +356,7 @@ export default function TagCard(
                                         ></button>{" "}
                                         <div
                                           className={[
-                                            "card absolute top-full left-0 z-20 mt-2 w-64 p-4",
+                                            "origin-top-left animate-pop-in card absolute top-full left-0 z-20 mt-2 w-64 p-4",
                                           ]
                                             .filter(Boolean)
                                             .join(" ")}
@@ -494,7 +494,7 @@ export default function TagCard(
                       ></button>{" "}
                       <div
                         className={[
-                          "card absolute top-full left-0 z-20 mt-2 w-64 p-4",
+                          "origin-top-left animate-pop-in card absolute top-full left-0 z-20 mt-2 w-64 p-4",
                         ]
                           .filter(Boolean)
                           .join(" ")}

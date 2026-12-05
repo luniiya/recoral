@@ -185,7 +185,7 @@ export default function RecordingCard(
           <button
             data-recording-id={recording.value.id}
             className={[
-              "card relative w-full p-4 text-left transition\n\t\t" +
+              "press-soft card relative w-full p-4 text-left transition\n\t\t" +
                 textValue(viewportStore.isDesktop ? "" : "touch-pan-y") +
                 "\n\t\t" +
                 textValue(

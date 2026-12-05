@@ -69,7 +69,7 @@ export default function OverflowMenu(
                 ></button>{" "}
                 <div
                   className={[
-                    "card absolute top-full right-0 z-20 mt-1 w-48 overflow-hidden p-1.5",
+                    "origin-top-right animate-pop-in card absolute top-full right-0 z-20 mt-1 w-48 overflow-hidden p-1.5",
                   ]
                     .filter(Boolean)
                     .join(" ")}

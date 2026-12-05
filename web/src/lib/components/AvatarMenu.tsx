@@ -46,7 +46,7 @@ export default function AvatarMenu(
                     ></button>{" "}
                     <div
                       className={[
-                        "card absolute top-full right-0 z-20 mt-2 w-64 p-5",
+                        "origin-top-right animate-pop-in card absolute top-full right-0 z-20 mt-2 w-64 p-5",
                       ]
                         .filter(Boolean)
                         .join(" ")}

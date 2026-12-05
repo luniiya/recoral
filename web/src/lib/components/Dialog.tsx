@@ -84,7 +84,7 @@ export default function Dialog(
                 aria-label={"Close"}
                 className={[
                   "fixed inset-0 cursor-default " +
-                    textValue(centered.value ? "bg-black/20" : ""),
+                    textValue(centered.value ? "animate-fade-in bg-black/20" : ""),
                 ]
                   .filter(Boolean)
                   .join(" ")}
@@ -93,6 +93,7 @@ export default function Dialog(
               <div
                 className={[
                   "relative z-10 max-h-[85vh] w-full " +
+                    textValue(centered.value ? "animate-pop-in " : "animate-sheet-in md:animate-pop-in ") +
                     textValue(maxWidth.value) +
                     " overflow-y-auto rounded-2xl border border-gray-200/70 bg-white/70 p-5 text-center shadow-lg backdrop-blur-lg dark:border-white/10 dark:bg-black/60",
                 ]
