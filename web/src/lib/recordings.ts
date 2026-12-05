@@ -7,6 +7,7 @@ import { bulkJobStore } from "./bulkJob";
 import { readLocalCache, writeLocalCache } from "./localCache";
 import { onboarding } from "./onboarding";
 import { outboxStore } from "./outbox";
+import { localDb } from "./localDb";
 import { isNativePlatform } from "./platform";
 import type { SearchFields } from "./recordingFilter";
 import { ancestorTagIds } from "./tagPath";
@@ -28,14 +29,31 @@ function withSyncStatus(r: Recording): DisplayRecording {
     ? { ...r, syncStatus: "local-and-synced" }
     : r;
 }
+// Desktop web keeps its last-known list in localStorage. The phone keeps it
+// in SQLite (localDb.ts), which has no 5 MB cap for transcripts.
 const CACHED_RECORDINGS_KEY = "recoral_cached_recordings";
 // Server recordings (offline mode has none, everything is in the outbox).
 let all = state<Recording[]>(
-  onboarding.isOffline
+  onboarding.isOffline || isNativePlatform()
     ? []
     : readLocalCache<Recording[]>(CACHED_RECORDINGS_KEY, []),
 );
 let loaded = state(false);
+// Set once a server answer has landed, so the slower-or-faster cache read
+// below never overwrites fresher data.
+let haveServerList = false;
+if (isNativePlatform() && !onboarding.isOffline) {
+  void localDb
+    .serverRecordings()
+    .then((cached) => {
+      if (!haveServerList) all.value = cached;
+    })
+    .catch((err) => console.error("[recordings] cache read failed:", err));
+}
+function saveServerCache(list: Recording[]) {
+  if (isNativePlatform()) void localDb.replaceServerRecordings(list);
+  else writeLocalCache(CACHED_RECORDINGS_KEY, list);
+}
 let search = state("");
 // Which fields count as a match, toggleable in the filter panel. Transcript
 // defaults off (a transcript is a big loose blob of text, a hit there is
@@ -248,8 +266,10 @@ async function load() {
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
+      haveServerList = true;
       all.value = await res.json();
-      writeLocalCache(CACHED_RECORDINGS_KEY, all.value);
+      saveServerCache(all.value);
+      void cleanUpLocalCopies(all.value);
     }
   } catch {
     // Offline: keep showing whatever was cached from the last successful load.
@@ -432,6 +452,8 @@ function unarchive(id: string) {
 }
 function trash(id: string) {
   if (isLocalId(id)) return outboxStore.updateMeta(id, { trashedAt: nowIso() });
+  // Goes to the server's bin, so the phone's copy isn't needed any more.
+  void removeLocalCopies([id]);
   patch(id, { trashed: true });
 }
 function restore(id: string) {
@@ -443,20 +465,76 @@ async function deleteForever(id: string) {
     await outboxStore.remove(id);
     return;
   }
-  const localPath = outboxStore.localFiles[id];
-  if (localPath) {
-    outboxStore.removeLocalFile(id);
-    try {
-      await Filesystem.deleteFile({ path: localPath });
-    } catch {
-      // already gone, nothing to clean up
-    }
-  }
+  await removeLocalCopies([id]);
   all.value = all.value.filter((r) => r.id !== id);
   await api.fetch(`/api/recordings/${id}`, {
     method: "DELETE",
     credentials: "include",
   });
+}
+// Deletes this phone's copy of server recordings. The server copy is
+// untouched, playback streams it from then on. Ids without a local copy are
+// skipped.
+async function removeLocalCopies(ids: string[]) {
+  const withCopy = ids.filter((id) => outboxStore.localFiles[id]);
+  for (const id of withCopy) {
+    const path = outboxStore.localFiles[id];
+    outboxStore.removeLocalFile(id);
+    try {
+      await Filesystem.deleteFile({ path });
+    } catch {
+      // already gone, nothing to clean up
+    }
+  }
+}
+// A recording binned on the server (from here, the web app or another
+// phone) doesn't keep a copy on this phone: the server's bin has it.
+async function cleanUpLocalCopies(list: Recording[]) {
+  if (!isNativePlatform()) return;
+  await removeLocalCopies(
+    list.filter((r) => r.trashedAt !== null).map((r) => r.id),
+  );
+}
+// "Free up space": drops the phone copy of everything that's safely on the
+// server. Phone-only recordings (not uploaded yet) are never touched.
+async function freeUpSpace(): Promise<number> {
+  const onServer = new Set(all.value.map((r) => r.id));
+  const ids = Object.keys(outboxStore.localFiles).filter((id) =>
+    onServer.has(id),
+  );
+  await removeLocalCopies(ids);
+  return ids.length;
+}
+export interface PhoneStorage {
+  backedUp: { count: number; bytes: number };
+  phoneOnly: { count: number; bytes: number };
+}
+async function fileSize(path: string): Promise<number> {
+  try {
+    return (await Filesystem.stat({ path })).size;
+  } catch {
+    return 0;
+  }
+}
+// How much of the phone the recordings take, split into what "Free up
+// space" can remove (backed up) and what it can't (only on this phone).
+async function phoneStorage(): Promise<PhoneStorage> {
+  await outboxStore.init();
+  const onServer = new Set(all.value.map((r) => r.id));
+  const backedUpPaths = Object.entries(outboxStore.localFiles)
+    .filter(([id]) => onServer.has(id))
+    .map(([, path]) => path);
+  const phoneOnlyPaths = outboxStore.pending.map((p) => p.filePath);
+  const sum = async (paths: string[]) =>
+    (await Promise.all(paths.map(fileSize))).reduce((a, b) => a + b, 0);
+  const [backedUpBytes, phoneOnlyBytes] = await Promise.all([
+    sum(backedUpPaths),
+    sum(phoneOnlyPaths),
+  ]);
+  return {
+    backedUp: { count: backedUpPaths.length, bytes: backedUpBytes },
+    phoneOnly: { count: phoneOnlyPaths.length, bytes: phoneOnlyBytes },
+  };
 }
 // Bin's own bulk restore/delete-forever (a selected subset of already-
 // trashed recordings, not "everything", that's Empty Bin's own dedicated
@@ -506,6 +584,7 @@ function trashMany(ids: string[]) {
   const { localIds, remoteIds } = splitIds(ids);
   const now = nowIso();
   outboxStore.updateMetaMany(localIds, () => ({ trashedAt: now }));
+  void removeLocalCopies(remoteIds);
   startBulk("trash", "/api/recordings/bulk", { ids: remoteIds, trashed: true });
 }
 // Bulk archive/favourite from multi-select: always sets the target state
@@ -843,6 +922,9 @@ export const recordingsStore = {
   exportUrl,
   exportForShare,
   downloadForOffline,
+  removeLocalCopies,
+  freeUpSpace,
+  phoneStorage,
   localFilePath,
   load,
   importFiles,

@@ -75,6 +75,7 @@ async function flush() {
   if (!isNativePlatform() || flushing || onboarding.isOffline) return;
   flushing = true;
   let uploadedAny = false;
+  await outboxStore.init();
   try {
     for (const item of [...outboxStore.pending].reverse()) {
       outboxStore.setUploading(item.localId);
@@ -115,6 +116,7 @@ async function flush() {
               duplicate.id,
               item.filePath,
             );
+            if (item.trashedAt) await recordingsStore.removeLocalCopies([duplicate.id]);
             continue;
           }
           break;
@@ -122,6 +124,9 @@ async function flush() {
         await applyLocalState(item, recording.id);
         uploadedAny = true;
         await outboxStore.markSynced(item.localId, recording.id, item.filePath);
+        // Binned before it was uploaded: it's in the server's bin now, so
+        // like any binned server recording it keeps no phone copy.
+        if (item.trashedAt) await recordingsStore.removeLocalCopies([recording.id]);
       } catch (err) {
         console.error(
           "[sync] Failed to push queued recording, will retry later:",

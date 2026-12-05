@@ -4,8 +4,10 @@ import { useComponent, eventHandler, Anchor } from "$lib/reactivity";
 import { api } from "$lib/api";
 import { auth } from "$lib/auth";
 import Avatar from "$lib/components/Avatar";
+import PhoneStorageCard from "$lib/components/PhoneStorageCard";
 import ServerStatus from "$lib/components/ServerStatus";
 import { onboarding } from "$lib/onboarding";
+import { isNativePlatform } from "$lib/platform";
 import { goto } from "$lib/router";
 export type AccountPageHandle = {};
 export default function AccountPage(
@@ -185,6 +187,9 @@ export default function AccountPage(
                           </span>{" "}
                         </Anchor>{" "}
                       </>
+                    ) : null}{" "}
+                    {isNativePlatform() && !onboarding.isOffline ? (
+                      <PhoneStorageCard />
                     ) : null}{" "}
                     {onboarding.isOffline ? (
                       <button

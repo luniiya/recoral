@@ -13,6 +13,7 @@ import { page } from "$lib/router";
 import { applyAccentHue, cacheAccentHue } from "$lib/accent";
 import { auth } from "$lib/auth";
 import { bootLog } from "$lib/bootLog";
+import { startupMark, startupMarkAfterPaint } from "$lib/startupMark";
 import LogoWordmark from "$lib/components/LogoWordmark";
 import { clearMediaSession } from "$lib/mediaSession";
 import { mobileBack } from "$lib/mobileBack";
@@ -105,6 +106,8 @@ export default function RootLayout(
         });
       };
       bootLog("root layout: onMount fired");
+      startupMark("first-commit");
+      startupMarkAfterPaint("first-paint");
       themeStore.init();
       wavySeekStore.init();
       vimPreference.init();

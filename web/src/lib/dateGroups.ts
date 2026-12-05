@@ -1,5 +1,5 @@
 import type { Recording } from "@recoral/shared";
-import { monthLabel } from "./format";
+import { formatDate, monthLabel } from "./format";
 export type TimelineRow =
   | {
       kind: "month";
@@ -22,7 +22,7 @@ function dayLabel(date: Date, now: Date): string {
   const diffDays = Math.round((startOfDay(now) - startOfDay(date)) / 86400000);
   if (diffDays === 0) return "Today";
   if (diffDays === 1) return "Yesterday";
-  return date.toLocaleDateString(undefined, {
+  return formatDate(date, {
     weekday: "long",
     day: "numeric",
   });

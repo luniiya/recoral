@@ -1,3 +1,4 @@
+import "./startupBegin";
 import React, { useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -9,6 +10,7 @@ import {
   useNavigate,
 } from "react-router";
 import { attachRouter, updateRouterUrl } from "./lib/router";
+import { startupMark } from "./lib/startupMark";
 import RootLayout from "./routes/Layout";
 import AppLayout from "./routes/(app)/Layout";
 import BareLayout from "./routes/(app)/(bare)/Layout";
@@ -99,6 +101,7 @@ function Application() {
     </Routes>
   );
 }
+startupMark("modules-evaluated");
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <BrowserRouter>

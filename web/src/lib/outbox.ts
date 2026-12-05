@@ -1,6 +1,6 @@
 import { state } from "$lib/reactivity";
 import { Filesystem } from "@capacitor/filesystem";
-import { Preferences } from "@capacitor/preferences";
+import { localDb } from "./localDb";
 // Local-first recording queue (mobile only): a recording made offline (or
 // where the immediate upload attempt fails) is never lost, it's saved here
 // first and retried whenever the app can reach the server. The audio file
@@ -40,8 +40,6 @@ export type PendingMeta = Partial<
   >
 >;
 const TRASH_RETENTION_DAYS = 30;
-const PENDING_KEY = "recoral_outbox";
-const LOCAL_FILES_KEY = "recoral_local_files";
 let pending = state<PendingRecording[]>([]);
 // The pending item actively being pushed right now, if any: drives a
 // pulsing ring around that one card so uploading is visible, not just a
@@ -54,7 +52,6 @@ let uploadingId = state<string | null>(null);
 // prefer local playback over a network request, and to show the
 // cloud+checkmark ("both") icon instead of plain cloud ("server only").
 let localFiles = state<Record<string, string>>({});
-let loaded = false;
 // Set every time a pending item's id resolves to a real server id, so a page
 // holding onto the old local id (e.g. the just-opened RecordingDetail panel
 // for a recording still mid-upload) can follow it instead of losing track of
@@ -63,37 +60,25 @@ let lastRemap = state<{
   from: string;
   to: string;
 } | null>(null);
-async function persist() {
-  await Promise.all([
-    Preferences.set({ key: PENDING_KEY, value: JSON.stringify(pending.value) }),
-    Preferences.set({
-      key: LOCAL_FILES_KEY,
-      value: JSON.stringify(localFiles.value),
-    }),
-  ]);
-}
-async function init() {
-  if (loaded) return;
-  loaded = true;
-  const [pendingRes, localFilesRes] = await Promise.all([
-    Preferences.get({ key: PENDING_KEY }),
-    Preferences.get({ key: LOCAL_FILES_KEY }),
-  ]);
-  if (pendingRes.value) {
-    try {
-      pending.value = JSON.parse(pendingRes.value);
-    } catch {
-      pending.value = [];
-    }
+// Loads the phone's library from SQLite (localDb.ts). Every change after
+// this is written row by row as it happens.
+let initPromise: Promise<void> | null = null;
+function init(): Promise<void> {
+  if (!initPromise) {
+    initPromise = (async () => {
+      const [items, files] = await Promise.all([
+        localDb.pending(),
+        localDb.localFiles(),
+      ]);
+      pending.value = items;
+      localFiles.value = files;
+      await purgeExpiredTrash();
+    })().catch((err) => {
+      console.error("[outbox] couldn't load the phone library:", err);
+      initPromise = null;
+    });
   }
-  if (localFilesRes.value) {
-    try {
-      localFiles.value = JSON.parse(localFilesRes.value);
-    } catch {
-      localFiles.value = {};
-    }
-  }
-  await purgeExpiredTrash();
+  return initPromise;
 }
 // Same 30-day bin as the server, for recordings that only live here.
 async function purgeExpiredTrash() {
@@ -111,14 +96,14 @@ async function add(
     localId: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   };
   pending.value = [item, ...pending.value];
-  await persist();
+  await localDb.savePending([item]);
   return item;
 }
 // Deletes a recording that only lives on this phone, audio file included.
 async function remove(localId: string) {
   const item = pending.value.find((p) => p.localId === localId);
   pending.value = pending.value.filter((p) => p.localId !== localId);
-  await persist();
+  await localDb.deletePending(localId);
   if (item) {
     try {
       await Filesystem.deleteFile({ path: item.filePath });
@@ -130,16 +115,20 @@ async function remove(localId: string) {
 function updateMeta(localId: string, updates: PendingMeta) {
   updateMetaMany([localId], () => updates);
 }
-// One persist for a whole multi-select action instead of one per item.
+// One write for a whole multi-select action instead of one per item.
 function updateMetaMany(
   localIds: string[],
   updates: (item: PendingRecording) => PendingMeta,
 ) {
   if (localIds.length === 0) return;
-  pending.value = pending.value.map((p) =>
-    localIds.includes(p.localId) ? { ...p, ...updates(p) } : p,
-  );
-  void persist();
+  const changed: PendingRecording[] = [];
+  pending.value = pending.value.map((p) => {
+    if (!localIds.includes(p.localId)) return p;
+    const next = { ...p, ...updates(p) };
+    changed.push(next);
+    return next;
+  });
+  void localDb.savePending(changed);
 }
 function setUploading(localId: string | null) {
   uploadingId.value = localId;
@@ -152,18 +141,18 @@ async function markSynced(localId: string, serverId: string, filePath: string) {
   pending.value = pending.value.filter((p) => p.localId !== localId);
   localFiles.value = { ...localFiles.value, [serverId]: filePath };
   lastRemap.value = { from: localId, to: serverId };
-  await persist();
+  await localDb.markSynced(localId, serverId, filePath);
 }
 function cacheLocalFile(serverId: string, filePath: string) {
   localFiles.value = { ...localFiles.value, [serverId]: filePath };
-  void persist();
+  void localDb.saveLocalFile(serverId, filePath);
 }
 function removeLocalFile(serverId: string) {
   if (!(serverId in localFiles.value)) return;
   const next = { ...localFiles.value };
   delete next[serverId];
   localFiles.value = next;
-  void persist();
+  void localDb.deleteLocalFiles([serverId]);
 }
 export const outboxStore = {
   get pending() {

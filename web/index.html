@@ -7,10 +7,21 @@
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
     <meta name="text-scale" content="scale" />
+    <!-- Fetched alongside the bundle instead of only once the first render
+         has laid out text, so the first paint already uses Rubik rather than
+         painting the fallback font and swapping ~100ms later. -->
+    <link
+      rel="preload"
+      href="/fonts/rubik-latin-variable.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
     <link rel="manifest" href="/manifest.json" />
     <meta name="theme-color" content="#ffffff" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <script>
+      if (window.Capacitor) console.log("[startup] html " + Date.now());
       (function () {
         try {
           var stored = localStorage.getItem("recoral-theme");

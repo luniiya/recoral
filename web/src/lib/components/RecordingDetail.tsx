@@ -160,7 +160,13 @@ export default function RecordingDetail(
       if (isNativePlatform()) {
         // "Download" on the phone means "make it play offline", not a
         // browser Save As, caches the actual file in the app's own storage.
-        if (hasLocalFile.value || downloading.value) return;
+        // Tapping it again on a backed-up recording removes the phone copy
+        // (it streams from the server after that).
+        if (downloading.value || isLocal.value) return;
+        if (hasLocalFile.value) {
+          void recordingsStore.removeLocalCopies([recording.value.id]);
+          return;
+        }
         downloading.value = true;
         recordingsStore
           .downloadForOffline(recording.value.id)
@@ -347,21 +353,24 @@ export default function RecordingDetail(
                 <button
                   aria-label={
                     isNativePlatform()
-                      ? hasLocalFile.value
-                        ? "Downloaded for offline use"
-                        : "Download for offline use"
+                      ? isLocal.value
+                        ? "Only on this phone"
+                        : hasLocalFile.value
+                          ? "On this phone, tap to remove the phone copy"
+                          : "Download for offline use"
                       : "Download"
                   }
                   title={
                     isNativePlatform()
-                      ? hasLocalFile.value
-                        ? "Downloaded for offline use"
-                        : "Download for offline use"
+                      ? isLocal.value
+                        ? "Only on this phone"
+                        : hasLocalFile.value
+                          ? "On this phone, tap to remove the phone copy"
+                          : "Download for offline use"
                       : "Download (Shift+D)"
                   }
                   disabled={
-                    isNativePlatform() &&
-                    (hasLocalFile.value || downloading.value)
+                    isNativePlatform() && (isLocal.value || downloading.value)
                   }
                   className={[
                     "flex size-8 items-center justify-center rounded-full transition hover:bg-gray-100 dark:hover:bg-white/5\n\t\t\t\t\t" +

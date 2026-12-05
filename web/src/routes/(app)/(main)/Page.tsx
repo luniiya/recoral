@@ -31,6 +31,7 @@ import {
 import { recordingsStore } from "$lib/recordings";
 import { useTabTapScrollTop } from "$lib/tabTap";
 import { useVimNav } from "$lib/vimNav";
+import { startupMarkAfterPaint } from "$lib/startupMark";
 export type RecordingsPageHandle = {};
 export default function RecordingsPage(
   __incoming: Record<string, never> & {
@@ -256,6 +257,7 @@ export default function RecordingsPage(
                         scrollEl={scrollEl.value}
                         ref={__scope.ref(6184, (__el) => {
                           vim.timelineRef = __el ?? undefined;
+                          if (__el) startupMarkAfterPaint("list-painted");
                         })}
                         recordingRow={(row) => (
                           <>
