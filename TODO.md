@@ -124,6 +124,21 @@
   - Needs a custom Capacitor native plugin (Swift + Kotlin) bridging to the platform ASR API or bundled model runtime, not reachable from the WebView/JS layer directly. Same shape of native work as the `capacitor-audio-recorder` plugin already planned for background recording, but a second plugin specific to transcription.
   - On-device is the only way fully-offline-mode users (no account, no server, ever) get transcripts at all, fits the "offline is first-class" principle hard. But it doesn't help the desktop webUI (no NPU access from a browser), so a server-side transcription path is still needed regardless, meaning two pipelines to maintain if both are built, not one.
 
+## Security
+
+- [x] **Security audit fixes** (audit of 363193f, fixed 2026-12-05).
+  - Stored XSS via an uploaded `.html` kept "as uploaded" and served with its client-supplied type: uploads that aren't audio by name or type are now refused (415), a kept file is stored with an allowlisted audio type picked by the server, `/audio` and `/export` only ever serve allowlisted audio types (older rows with anything else go out as `application/octet-stream` + attachment), and every response carries `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and a CSP (`sandbox` for API/user files, a real policy for the web app with its inline bootstrap script allowed by hash).
+  - Request bodies: every route reads its body through a size-capped reader (`server/src/http.ts`), 64 KiB for login/register, so an anonymous client can't make the server buffer a huge body. Upload/import routes check auth first and enforce their limit while streaming, chunked bodies included.
+  - CORS only answers allowlisted origins (the app's WebView origins plus `CORS_ORIGINS`), no longer any Origin.
+  - Imports: zip-bomb caps (entry count, total unpacked size vs. archive size, text entries).
+  - Login lockout keyed by username + client IP (`TRUST_PROXY=1` behind a reverse proxy), dummy password check for unknown usernames.
+  - Sessions: tokens stored as SHA-256 (existing ones hashed in place, nobody logged out), 90-day idle expiry, other sessions revoked on password change/admin reset.
+  - `?token=` only accepted on `/audio`, `/export` and `/api/events`. First-admin signup is atomic. Attaching a tag checks it's yours. Recording duration comes from ffprobe (client value clamped), transcription timeout capped at 12h. Tag subtree LIKE escapes wildcards. Avatar/background must be `data:image/...`.
+  - Android: WebView storage (login token) excluded from cloud backup/device transfer; cleartext kept on purpose for self-hosted `http://` servers on a LAN.
+  - Docker: server runs as the `bun` user, entrypoint fixes the data dir ownership once on old installs.
+- [ ] Transcription container still runs as root (internal only, not exposed; GPU device access as non-root needs testing on real ROCm/CUDA hardware first).
+- [ ] Rate limiting beyond login (signup, per-IP lockout across many usernames) if a server is ever exposed with signups open.
+
 ## Later / unsorted
 
 - [ ] Domain + GitHub repo availability check for "recoral"

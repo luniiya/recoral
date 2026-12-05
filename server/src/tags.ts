@@ -18,12 +18,15 @@ function toTag(row: TagRow): Tag {
 
 // A tag's subtags are just other tags whose name is prefixed with
 // `${name}/`, so this covers a tag plus its whole subtree, at any depth.
+// LIKE wildcards in the name itself (% and _) are escaped, otherwise trashing
+// or deleting a tag named e.g. "a_b" would also sweep up "axb/...".
 function collectGroup(userId: string, name: string): TagRow[] {
+	const escaped = name.replace(/[\\%_]/g, "\\$&");
 	return db
 		.query<TagRow, [string, string, string]>(
-			"SELECT id, name, hue, created_at, trashed_at FROM tags WHERE user_id = ? AND (name = ? OR name LIKE ?)"
+			"SELECT id, name, hue, created_at, trashed_at FROM tags WHERE user_id = ? AND (name = ? OR name LIKE ? ESCAPE '\\')"
 		)
-		.all(userId, name, `${name}/%`);
+		.all(userId, name, `${escaped}/%`);
 }
 
 export function listTags(userId: string): Tag[] {

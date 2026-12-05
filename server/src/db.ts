@@ -56,6 +56,24 @@ db.run(`
 ensureColumn("sessions", "user_agent", "user_agent TEXT");
 ensureColumn("sessions", "last_seen_at", "last_seen_at TEXT");
 db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_id ON sessions(id)");
+// Session tokens are stored as their SHA-256 hex digest (2026-12-05), so a
+// leaked database or backup holds no usable logins. Tokens issued before
+// that are plain UUIDs (36 chars, with dashes); hash them in place so
+// everyone stays logged in. A digest is 64 hex chars, so this only ever
+// touches each old row once.
+{
+	const plain = db
+		.query<{ token: string }, []>("SELECT token FROM sessions WHERE length(token) != 64 OR token GLOB '*[^0-9a-f]*'")
+		.all();
+	if (plain.length > 0) {
+		const update = db.prepare("UPDATE sessions SET token = ? WHERE token = ?");
+		db.transaction(() => {
+			for (const { token } of plain) {
+				update.run(new Bun.CryptoHasher("sha256").update(token).digest("hex"), token);
+			}
+		})();
+	}
+}
 
 db.run(`
 	CREATE TABLE IF NOT EXISTS tags (

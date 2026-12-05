@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recoral logo round 2</title>
+<style>
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #f4f4f6; color: #1d1d22; }
+  header { padding: 28px 40px 0; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  h3 { margin: 28px 40px 0; font-size: 16px; }
+  h3 + p { margin: 2px 40px 0; color: #666; max-width: 90ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 20px; padding: 16px 40px 20px; }
+  .card { background: #fff; border-radius: 18px; padding: 18px; box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
+  .card h2 { margin: 0; font-size: 16px; }
+  .card .note { margin: 2px 0 12px; color: #666; font-size: 13px; min-height: 2.6em; }
+  .hero { display: grid; place-items: center; height: 280px; border-radius: 12px; background: #fff; }
+  .hero > * { width: 260px; height: 260px; object-fit: contain; }
+  .hero.wide > * { width: 300px; height: 120px; }
+  .sizes { display: flex; gap: 8px; margin-top: 10px; }
+  .sizes div { flex: 1; display: flex; align-items: center; justify-content: space-evenly; padding: 10px 4px; border-radius: 10px; }
+  .light { background: #fff; border: 1px solid #eee; }
+  .dark { background: #17171c; }
+  .sizes img, .sizes svg { object-fit: contain; }
+</style>
+</head>
+<body>
+<header>
+  <h1>recoral logo, round 2</h1>
+</header>
+<div id="root"></div>
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const root = document.getElementById("root");
+function section(title, note) {
+  const h = document.createElement("h3"); h.textContent = title; root.appendChild(h);
+  if (note) { const p = document.createElement("p"); p.textContent = note; root.appendChild(p); }
+  const grid = document.createElement("div"); grid.className = "grid"; root.appendChild(grid);
+  return grid;
+}
+// make(dark) returns a fresh element; dark=true when drawn on a dark tile.
+function card(grid, title, note, make, { wide = false } = {}) {
+  const c = document.createElement("div"); c.className = "card";
+  c.innerHTML = `<h2>${title}</h2><p class="note">${note}</p><div class="hero${wide ? " wide" : ""}"></div><div class="sizes"><div class="light"></div><div class="dark"></div></div>`;
+  c.querySelector(".hero").appendChild(make(false));
+  const [light, dark] = c.querySelectorAll(".sizes div");
+  for (const [box, isDark] of [[light, false], [dark, true]]) {
+    for (const px of wide ? [40, 24] : [64, 40, 24, 16]) {
+      const m = make(isDark);
+      m.style.height = px + "px"; m.style.width = (wide ? px * 2.5 : px) + "px";
+      box.appendChild(m);
+    }
+  }
+  grid.appendChild(c);
+}
+const img = (src) => () => { const i = document.createElement("img"); i.src = src; return i; };
+function svg(markup, viewBox = "0 0 200 200") {
+  const wrap = document.createElement("div");
+  wrap.innerHTML = `<svg xmlns="${NS}" viewBox="${viewBox}">${markup}</svg>`;
+  return wrap.firstChild;
+}
+const themed = (fn, viewBox) => (dark) => svg(fn(dark), viewBox);
+
+// ---------- Your logo, fixed
+const yours = section("Your logo, round 5: clean circle + your ring + bigger gap",
+  "Coral pieces keep their exact shapes and stay packed like your drawing, every piece facing the button sits on one clean circle (the fix for your lumpy-line drawing), and the gap is bigger.");
+card(yours, "Current", "For comparison.", img("logo-colored.png"));
+card(yours, "Shaded disc, gap 9%", "No white ring.", img("w5-disc-0.08-0.09-100.png"));
+card(yours, "Shaded disc, gap 12%", "Even more room around the button.", img("w5-disc-0.12-0.12-100.png"));
+card(yours, "Shaded disc, gap 9%, tighter ring", "", img("w5-disc-0.12-0.09-90.png"));
+card(yours, "Dark gap button, gap 8%", "", img("w5-darkgap-0.10-0.08-100.png"));
+card(yours, "Original button, gap 7%", "White ring kept.", img("w5-original-0.08-0.07-100.png"));
+
+// ---------- New directions
+const C = { red: "#f0262b", pink: "#ff5d8f", orange: "#ff8c42", sand: "#ffd23f", teal: "#2ec4b6", blue: "#3a86ff", purple: "#9b5de5", ocean: "#0b2f4f", ink: "#1d1d22" };
+
+// Wavy ring: radius r, `waves` bumps, amplitude amp.
+function wavyRing(r, waves, amp, phase = 0) {
+  let d = "";
+  for (let i = 0; i <= 180; i++) {
+    const t = (i / 180) * Math.PI * 2;
+    const rr = r + amp * Math.sin(waves * t + phase);
+    d += `${i ? "L" : "M"}${(100 + Math.sin(t) * rr).toFixed(2)} ${(100 - Math.cos(t) * rr).toFixed(2)}`;
+  }
+  return d + "Z";
+}
+// Audio-waveform line across the width at y, louder in the middle.
+function waveLine(y, amp, freq, phase) {
+  let d = "";
+  for (let x = 20; x <= 180; x += 2) {
+    const env = Math.sin(((x - 20) / 160) * Math.PI);
+    const yy = y + amp * env * Math.sin(x * freq + phase) * (0.6 + 0.4 * Math.sin(x * freq * 0.37 + phase));
+    d += `${x === 20 ? "M" : "L"}${x} ${yy.toFixed(2)}`;
+  }
+  return d;
+}
+function soundReef({ base, xs, hs, width, arm, dot, dotGap }) {
+  const cols = [C.teal, C.blue, C.purple, C.pink, C.orange, C.sand, C.teal];
+  let m = "";
+  xs.forEach((x, i) => {
+    const top = base - hs[i];
+    m += `<path d="M${x} ${base} V${top}" stroke="${cols[i]}" stroke-width="${width}" stroke-linecap="round"/>`;
+    if (hs[i] > hs[3] * 0.55 && i !== 3) {
+      const side = i < 3 ? -1 : 1;
+      const y = base - hs[i] * 0.55;
+      m += `<path d="M${x} ${y} q${side * arm * 0.4} ${-arm * 0.6} ${side * arm * 0.9} ${-arm * 1.6}" stroke="${cols[i]}" stroke-width="${width * 0.68}" stroke-linecap="round" fill="none"/>`;
+    }
+  });
+  m += `<circle cx="100" cy="${base - hs[3] - dotGap}" r="${dot}" fill="${C.red}"/>`;
+  return m;
+}
+
+const fresh = section("New directions (my take, not based on yours)",
+  "Each one tries to say 'recording' and 'coral' with one or two shapes, so it still works as a 16 px favicon.");
+
+card(fresh, "N1. Sound reef", "An audio waveform whose bars grow like coral: louder bars sprout branches. The tallest one carries the record dot.",
+  themed(() => soundReef({ base: 170, xs: [34, 56, 78, 100, 122, 144, 166], hs: [34, 58, 84, 92, 78, 54, 30], width: 15, arm: 10, dot: 21, dotGap: 30 })));
+
+card(fresh, "N2. Brain coral", "A coral dome whose grooves are sound waves. Brain coral is a real coral, and the grooves read as audio. Red dot as the record light.",
+  themed((dark) => {
+    const id = "dome" + Math.random().toString(36).slice(2);
+    let m = `<defs><clipPath id="${id}"><circle cx="100" cy="106" r="74"/></clipPath></defs>`;
+    m += `<circle cx="100" cy="106" r="74" fill="${C.pink}"/>`;
+    m += `<g clip-path="url(#${id})" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="7" stroke-linecap="round">`;
+    [[58, 7, .21, 0], [80, 11, .19, 1.3], [102, 14, .17, 2.1], [124, 11, .2, .4], [146, 7, .22, 2.8]].forEach(([y, a, f, p]) => { m += `<path d="${waveLine(y, a, f, p)}"/>`; });
+    m += `</g>`;
+    m += `<circle cx="158" cy="46" r="24" fill="${dark ? "#17171c" : "#fff"}"/><circle cx="158" cy="46" r="17" fill="${C.red}"/>`;
+    return m;
+  }));
+
+card(fresh, "N3. Coral r", "A lowercase r drawn as one coral branch, the record dot is the bud at the tip. Could be the app icon and the start of the wordmark.",
+  themed(() => `
+    <path d="M76 170 V104 Q76 66 112 62" stroke="${C.pink}" stroke-width="28" stroke-linecap="round" fill="none"/>
+    <path d="M76 128 Q58 120 52 98" stroke="${C.pink}" stroke-width="17" stroke-linecap="round" fill="none"/>
+    <path d="M94 70 Q92 52 82 42" stroke="${C.pink}" stroke-width="14" stroke-linecap="round" fill="none"/>
+    <circle cx="144" cy="62" r="22" fill="${C.red}"/>`));
+
+card(fresh, "N4. Coral ring button", "Closest to your idea but stripped down: the button's ring itself grows little coral nubs. One coral colour, so it stays clean when small.",
+  themed(() => {
+    let m = `<circle cx="100" cy="100" r="62" fill="none" stroke="${C.orange}" stroke-width="13"/>`;
+    for (let i = 0; i < 10; i++) {
+      const a = (i / 10) * Math.PI * 2 + 0.2;
+      const len = i % 3 === 0 ? 24 : 15;
+      const pt = (ang, r) => `${(100 + Math.sin(ang) * r).toFixed(1)} ${(100 - Math.cos(ang) * r).toFixed(1)}`;
+      m += `<path d="M${pt(a, 62)} L${pt(a + 0.08, 62 + len)}" stroke="${C.orange}" stroke-width="11" stroke-linecap="round"/>`;
+      if (i % 3 === 0) m += `<path d="M${pt(a + 0.04, 62 + len * 0.45)} L${pt(a + 0.2, 62 + len * 0.75)}" stroke="${C.orange}" stroke-width="8" stroke-linecap="round"/>`;
+    }
+    m += `<circle cx="100" cy="100" r="46" fill="${C.red}"/>`;
+    return m;
+  }));
+
+card(fresh, "N5. Ripples", "Record dot sending out sound ripples. The ripples are wavy like coral growth rings or a reef seen from above.",
+  themed(() => `
+    <path d="${wavyRing(84, 13, 3.2, 0.4)}" fill="none" stroke="${C.teal}" stroke-width="9" stroke-linejoin="round"/>
+    <path d="${wavyRing(63, 11, 3, 1.1)}" fill="none" stroke="${C.orange}" stroke-width="9" stroke-linejoin="round"/>
+    <path d="${wavyRing(43, 9, 2.6, 0.2)}" fill="none" stroke="${C.pink}" stroke-width="9" stroke-linejoin="round"/>
+    <circle cx="100" cy="100" r="25" fill="${C.red}"/>`));
+
+card(fresh, "N6. App icon: Sound reef", "N1 as a launcher icon on an ocean background.",
+  themed(() => `<rect width="200" height="200" rx="46" fill="${C.ocean}"/>` +
+    soundReef({ base: 152, xs: [46, 64, 82, 100, 118, 136, 154], hs: [26, 44, 64, 70, 60, 42, 24], width: 12, arm: 8, dot: 16, dotGap: 24 })));
+
+card(fresh, "N7. Wordmark", "The name already contains 'rec'. Red record dot plus 'rec' in red, 'oral' in ink.",
+  themed((dark) => `
+    <circle cx="26" cy="52" r="15" fill="${C.red}"/>
+    <text x="52" y="66" font-family="system-ui, sans-serif" font-weight="800" font-size="44" letter-spacing="-1.5"><tspan fill="${C.red}">rec</tspan><tspan fill="${dark ? "#fff" : C.ink}">oral</tspan></text>`, "0 0 250 100"),
+  { wide: true });
+</script>
+</body>
+</html>

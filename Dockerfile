@@ -16,7 +16,7 @@ WORKDIR /app
 
 # ffprobe (part of ffmpeg) reads the real creation date/duration out of
 # imported audio files (e.g. Google Takeout's .m4a exports), see takeoutImport.ts
-RUN apk add --no-cache ffmpeg
+RUN apk add --no-cache ffmpeg su-exec
 
 # A fresh, production-only install here instead of copying the build stage's
 # node_modules wholesale: that one carries every workspace's
@@ -40,5 +40,11 @@ COPY packages/shared packages/shared
 COPY --from=build /app/server ./server
 COPY --from=build /app/web/build ./web/build
 
+# Starts as root only to fix the data directory's ownership, then runs the
+# server as the unprivileged "bun" user, see docker/entrypoint.sh.
+COPY docker/entrypoint.sh /usr/local/bin/recoral-entrypoint
+RUN chmod +x /usr/local/bin/recoral-entrypoint
+
 EXPOSE 7245
+ENTRYPOINT ["recoral-entrypoint"]
 CMD ["bun", "run", "server/src/index.ts"]

@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recoral logo: procedural (user's algorithm)</title>
+<style>
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #f4f4f6; color: #1d1d22; }
+  main { display: grid; grid-template-columns: 360px 1fr; gap: 28px; padding: 28px 40px; align-items: start; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .panel { background: #fff; border-radius: 18px; padding: 20px; box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
+  label { display: block; margin: 14px 0 2px; font-weight: 600; }
+  label span { float: right; font-weight: 400; color: #666; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  .row { display: flex; gap: 6px; margin-top: 16px; }
+  .row button { flex: 1; padding: 8px; border-radius: 10px; border: 1px solid #ddd; background: #fff; font: inherit; cursor: pointer; }
+  .note { color: #666; font-size: 13px; margin-top: 12px; }
+  .views { display: grid; gap: 20px; }
+  .compare { display: flex; gap: 20px; flex-wrap: wrap; }
+  .compare figure { margin: 0; background: #fff; border-radius: 18px; padding: 16px; text-align: center; color: #666; font-size: 13px; }
+  .compare canvas, .compare img { width: 420px; height: 420px; display: block; }
+  .sizes { display: flex; gap: 12px; }
+  .sizes > div { flex: 1; display: flex; align-items: center; justify-content: space-evenly; padding: 14px 8px; border-radius: 14px; }
+  .light { background: #fff; border: 1px solid #eee; }
+  .dark { background: #17171c; }
+  .thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .thumbs figure { margin: 0; background: #fff; border-radius: 14px; padding: 8px; text-align: center; font-size: 12px; color: #666; cursor: pointer; }
+  .thumbs figure.on { outline: 3px solid #1d1d22; }
+  .thumbs canvas { width: 100%; aspect-ratio: 1; display: block; }
+  h3 { margin: 6px 0 0; font-size: 15px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="panel">
+    <h1>Procedural coral ring</h1>
+    <div class="note" style="margin-top:0">Your algorithm: 1) corals on the sides and top (never the bottom) grow from the button and split into rounded branches, 2) blobs fill the rest as a group, 3) dots fill the small holes, 4) rare overlaps.</div>
+
+    <label>Seed <span id="seedV"></span></label>
+    <div class="row" style="margin-top:4px">
+      <button id="prev">Previous</button><button id="next">Next seed</button>
+    </div>
+
+    <label>Corals <span id="coralsV"></span></label>
+    <input id="corals" type="range" min="1" max="6" step="1" value="3">
+    <label>Branching <span id="branchV"></span></label>
+    <input id="branch" type="range" min="1" max="5" step="1" value="3">
+    <label>Coral thickness <span id="thickV"></span></label>
+    <input id="thick" type="range" min="0.04" max="0.11" step="0.005" value="0.07">
+    <label>Space between pieces <span id="marginV"></span></label>
+    <input id="margin" type="range" min="0.01" max="0.06" step="0.0025" value="0.028">
+    <label>Max blob size <span id="blobV"></span></label>
+    <input id="blob" type="range" min="0.05" max="0.2" step="0.005" value="0.12">
+    <label>Max dots <span id="dotsV"></span></label>
+    <input id="dots" type="range" min="0" max="20" step="1" value="8">
+    <label>Overlap chance <span id="overlapV"></span></label>
+    <input id="overlap" type="range" min="0" max="0.5" step="0.01" value="0.08">
+    <label>Button size <span id="ringV"></span></label>
+    <input id="ring" type="range" min="0.3" max="0.55" step="0.005" value="0.4">
+    <label>Gap button to coral <span id="gapV"></span></label>
+    <input id="gap" type="range" min="0" max="0.15" step="0.005" value="0.035">
+
+    <div class="row">
+      <button id="save">Save PNG (1300 px)</button>
+    </div>
+  </div>
+
+  <div class="views">
+    <div class="compare">
+      <figure><img src="logo-colored.png"><figcaption>Current</figcaption></figure>
+      <figure><canvas id="hero" width="840" height="840"></canvas><figcaption id="caption"></figcaption></figure>
+    </div>
+    <div class="sizes"><div class="light" id="light"></div><div class="dark" id="dark"></div></div>
+    <h3>Same settings, other seeds (click to pick)</h3>
+    <div class="thumbs" id="thumbs"></div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const PALETTE = ["#ff34a6", "#c200ff", "#c88fff", "#00ffd3", "#fff000", "#ff6300", "#009dff", "#5fff4b", "#ff82f1"];
+let seed = 1;
+
+function rng(s) {
+  return () => {
+    s |= 0; s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function segDist(px, py, c) {
+  const vx = c.bx - c.ax, vy = c.by - c.ay, L = vx * vx + vy * vy;
+  let t = L ? ((px - c.ax) * vx + (py - c.ay) * vy) / L : 0;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - c.ax - vx * t, py - c.ay - vy * t) - c.r;
+}
+
+// ---------------------------------------------------------------- generator
+// Unit space: center (0,0), outer radius 1, y down (so +PI/2 is the bottom).
+function generate(opt) {
+  const R = rng(opt.seed * 9973 + 17);
+  const rand = (a, b) => a + R() * (b - a);
+  const inner = opt.ring + opt.gap, outer = 0.97, margin = opt.margin;
+  const pieces = [];
+  // Distance-to-nearest-piece grid, updated as pieces are added.
+  const G = 150, cell = 2 / G, field = new Float32Array(G * G).fill(9);
+  const cx = (i) => -1 + (i + 0.5) * cell;
+  function stamp(c) {
+    const x0 = Math.max(0, Math.floor((Math.min(c.ax, c.bx) - c.r - 0.5 + 1) / cell));
+    const x1 = Math.min(G - 1, Math.ceil((Math.max(c.ax, c.bx) + c.r + 0.5 + 1) / cell));
+    const y0 = Math.max(0, Math.floor((Math.min(c.ay, c.by) - c.r - 0.5 + 1) / cell));
+    const y1 = Math.min(G - 1, Math.ceil((Math.max(c.ay, c.by) + c.r + 0.5 + 1) / cell));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const d = segDist(cx(x), cx(y), c), i = y * G + x;
+      if (d < field[i]) field[i] = d;
+    }
+  }
+  const bounds = (x, y) => { const d = Math.hypot(x, y); return Math.min(d - inner, outer - d); };
+  // Free room at a point: how big a circle fits there with spacing.
+  const fieldAt = (x, y) => {
+    const i = Math.floor((x + 1) / cell), j = Math.floor((y + 1) / cell);
+    if (i < 0 || j < 0 || i >= G || j >= G) return -1;
+    return field[j * G + i];
+  };
+  const room = (x, y) => Math.min(bounds(x, y), fieldAt(x, y) - margin);
+  function addPiece(caps, kind) {
+    const p = { caps, kind, color: null };
+    pieces.push(p); caps.forEach(stamp); return p;
+  }
+
+  // ---- Pass 1: corals on the sides and top.
+  const BOTTOM_GAP = 0.95; // radians each side of straight down kept coral-free
+  const start = Math.PI / 2 + BOTTOM_GAP, span = 2 * Math.PI - 2 * BOTTOM_GAP;
+  const n = opt.corals, half = span / n / 2;
+  for (let k = 0; k < n; k++) {
+    const mid = start + span * (k + 0.5) / n + rand(-0.25, 0.25) * half;
+    const caps = [];
+    const angOk = (x, y) => {
+      let d = Math.atan2(y, x) - mid; d = Math.atan2(Math.sin(d), Math.cos(d));
+      return Math.abs(d) < half * 0.95;
+    };
+    // Is a circle of radius r at (x,y) allowed? Own branches only block if
+    // they aren't this branch's ancestors (so forks can join smoothly).
+    const ok = (x, y, r, ancestors, isRoot) => {
+      const d = Math.hypot(x, y);
+      if (d + r > outer) return false;
+      if (!isRoot && d - r < inner + 0.005) return false;
+      if (!angOk(x, y)) return false;
+      if (fieldAt(x, y) - r < margin) return false;
+      for (const c of caps) if (!ancestors.has(c) && segDist(x, y, c) - r < margin * 0.7) return false;
+      return true;
+    };
+    function grow(x, y, dir, r, depth, ancestors, isRoot) {
+      const len = r * rand(2.0, 3.4) * (isRoot ? 1.3 : 1);
+      const step = r * 0.35;
+      let px = x, py = y, travelled = 0, last = null;
+      const mine = new Set(ancestors);
+      while (travelled < len) {
+        const radial = Math.atan2(py, px);
+        let dd = radial - dir; dd = Math.atan2(Math.sin(dd), Math.cos(dd));
+        dir += dd * 0.06 + rand(-0.07, 0.07); // curl, with a pull outward
+        const nx = px + Math.cos(dir) * step, ny = py + Math.sin(dir) * step;
+        if (!ok(nx, ny, r, mine, isRoot && travelled < r * 1.5)) break;
+        const c = { ax: px, ay: py, bx: nx, by: ny, r };
+        caps.push(c); mine.add(c); last = c;
+        px = nx; py = ny; travelled += step;
+      }
+      if (!last || depth >= opt.branch || r < 0.022) return;
+      const kids = R() < 0.3 ? 3 : 2;
+      const spread = rand(0.45, 0.75);
+      for (let i = 0; i < kids; i++) {
+        const t = kids === 2 ? (i ? 1 : -1) : i - 1;
+        const kr = r * (kids === 3 && t === 0 ? 0.8 : rand(0.68, 0.8));
+        grow(px, py, dir + t * spread + rand(-0.15, 0.15), kr, depth + 1, mine, false);
+      }
+    }
+    // The trunk starts right at the button (touching the inner circle).
+    const r0 = opt.thick * rand(0.85, 1.1);
+    grow(Math.cos(mid) * (inner - r0 * 0.2), Math.sin(mid) * (inner - r0 * 0.2), mid, r0, 0, new Set(), true);
+    if (caps.length) addPiece(caps, "coral");
+  }
+
+  // ---- Pass 2: blobs fill the rest, hugging the ring so they read as a group.
+  const best = () => {
+    let bi = -1, bv = -1;
+    for (let j = 0; j < G; j++) for (let i = 0; i < G; i++) {
+      const v = room(cx(i), cx(j));
+      if (v > bv) { bv = v; bi = j * G + i; }
+    }
+    return { x: cx(bi % G), y: cx(Math.floor(bi / G)), v: bv };
+  };
+  for (let guard = 0; guard < 40; guard++) {
+    const b = best();
+    if (b.v < 0.035) break;
+    const w = Math.min(b.v, opt.blob) * rand(0.8, 0.95);
+    const caps = [];
+    const sideLen = [rand(0, 3.2) * w, rand(0, 3.2) * w];
+    for (const sign of [1, -1]) {
+      let px = b.x, py = b.y, wob = rand(-0.4, 0.4);
+      for (let t = 0; t < sideLen[sign > 0 ? 0 : 1]; t += w * 0.35) {
+        const a = Math.atan2(py, px) + sign * Math.PI / 2 + wob;
+        wob += rand(-0.15, 0.15); wob *= 0.85;
+        const rr = w * (0.75 + 0.25 * Math.cos(t / w * 1.3));
+        const nx = px + Math.cos(a) * w * 0.35, ny = py + Math.sin(a) * w * 0.35;
+        if (room(nx, ny) < rr) break;
+        caps.push({ ax: px, ay: py, bx: nx, by: ny, r: rr });
+        px = nx; py = ny;
+      }
+    }
+    if (!caps.length) caps.push({ ax: b.x, ay: b.y, bx: b.x, by: b.y, r: w });
+    addPiece(caps, "blob");
+  }
+
+  // ---- Rare overlaps: a smaller blob sitting on the edge of an existing one.
+  for (const p of pieces.slice()) {
+    if (R() >= opt.overlap) continue;
+    const c = p.caps[Math.floor(R() * p.caps.length)];
+    const a = rand(0, Math.PI * 2), r = c.r * rand(0.5, 0.75);
+    const x = c.bx + Math.cos(a) * c.r * 0.9, y = c.by + Math.sin(a) * c.r * 0.9;
+    if (bounds(x, y) < r) continue;
+    const q = addPiece([{ ax: x, ay: y, bx: x + Math.cos(a + 1.4) * r * 0.8, by: y + Math.sin(a + 1.4) * r * 0.8, r }], "overlap");
+    q.on = p;
+  }
+
+  // ---- Pass 3: dots / bubbles in the small holes.
+  for (let i = 0; i < opt.dots; i++) {
+    const b = best();
+    if (b.v < 0.012) break;
+    const r = Math.min(b.v * rand(0.55, 0.8), 0.035);
+    addPiece([{ ax: b.x, ay: b.y, bx: b.x, by: b.y, r }], "dot");
+  }
+
+  // ---- Colours: spread the palette, never the same as a close neighbour.
+  const centre = (p) => { let x = 0, y = 0; p.caps.forEach((c) => { x += c.bx; y += c.by; }); return [x / p.caps.length, y / p.caps.length]; };
+  const used = new Map(PALETTE.map((c) => [c, 0]));
+  for (const p of pieces) {
+    const [x, y] = centre(p);
+    const near = new Set(pieces.filter((q) => q.color && q !== p && q.caps.some((c) => segDist(x, y, c) < 0.25)).map((q) => q.color));
+    if (p.on) near.add(p.on.color);
+    const choices = PALETTE.filter((c) => !near.has(c));
+    const pool = choices.length ? choices : PALETTE;
+    const min = Math.min(...pool.map((c) => used.get(c)));
+    const tied = pool.filter((c) => used.get(c) === min);
+    p.color = tied[Math.floor(R() * tied.length)];
+    used.set(p.color, used.get(p.color) + 1);
+  }
+  return { pieces, ring: opt.ring };
+}
+
+// ---------------------------------------------------------------- renderer
+// Each piece: capsules drawn white, blurred and re-thresholded so every joint
+// gets the soft rounded web of your hand-drawn corals, then tinted.
+function render(gen, N) {
+  const out = document.createElement("canvas"); out.width = out.height = N;
+  const g = out.getContext("2d");
+  const S = N / 2 * 0.98, O = N / 2;
+  const blur = Math.max(0.6, N * 0.006);
+  for (const p of gen.pieces) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const c of p.caps) {
+      x0 = Math.min(x0, c.ax - c.r, c.bx - c.r); x1 = Math.max(x1, c.ax + c.r, c.bx + c.r);
+      y0 = Math.min(y0, c.ay - c.r, c.by - c.r); y1 = Math.max(y1, c.ay + c.r, c.by + c.r);
+    }
+    const pad = Math.ceil(blur * 3) + 2;
+    const bx = Math.floor(O + x0 * S) - pad, by = Math.floor(O + y0 * S) - pad;
+    const bw = Math.ceil((x1 - x0) * S) + pad * 2, bh = Math.ceil((y1 - y0) * S) + pad * 2;
+    const a = document.createElement("canvas"); a.width = bw; a.height = bh;
+    const ag = a.getContext("2d");
+    ag.strokeStyle = ag.fillStyle = "#fff"; ag.lineCap = "round";
+    for (const c of p.caps) {
+      ag.lineWidth = c.r * 2 * S;
+      ag.beginPath(); ag.moveTo(O + c.ax * S - bx, O + c.ay * S - by); ag.lineTo(O + c.bx * S - bx + 0.01, O + c.by * S - by); ag.stroke();
+    }
+    const b = document.createElement("canvas"); b.width = bw; b.height = bh;
+    const bg = b.getContext("2d");
+    bg.filter = `blur(${blur}px)`; bg.drawImage(a, 0, 0); bg.filter = "none";
+    const id = bg.getImageData(0, 0, bw, bh), d = id.data;
+    const sharp = 255 / Math.max(1.2, blur * 0.9) / 40;
+    for (let i = 3; i < d.length; i += 4) d[i] = Math.max(0, Math.min(255, (d[i] - 128) * sharp * 40 / 4 + 128));
+    bg.putImageData(id, 0, 0);
+    bg.globalCompositeOperation = "source-in"; bg.fillStyle = p.color; bg.fillRect(0, 0, bw, bh);
+    g.drawImage(b, bx, by);
+  }
+  shadedDisc(g, O, gen.ring * S, [240, 20, 20], 0.62);
+  return out;
+}
+function shadedDisc(g, mid, radius, base, rim) {
+  const size = Math.ceil(radius * 2) + 4, c = size / 2;
+  const id = g.createImageData(size, size), p = id.data;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const dd = Math.hypot(x + 0.5 - c, y + 0.5 - c - radius * 0.06) / radius;
+    const shade = 1 - (1 - rim) * Math.min(1, Math.max(0, (dd - 0.72) / 0.3)) ** 1.6;
+    const a = Math.min(1, Math.max(0, radius - Math.hypot(x + 0.5 - c, y + 0.5 - c) + 0.5));
+    const i = (y * size + x) * 4;
+    p[i] = base[0] * shade; p[i + 1] = base[1] * shade; p[i + 2] = base[2] * shade; p[i + 3] = a * 255;
+  }
+  const tmp = document.createElement("canvas"); tmp.width = tmp.height = size;
+  tmp.getContext("2d").putImageData(id, 0, 0);
+  g.drawImage(tmp, mid - c, mid - c);
+}
+function small(source, px) {
+  const dpr = window.devicePixelRatio || 1;
+  const c = document.createElement("canvas");
+  c.width = c.height = Math.round(px * dpr); c.style.width = c.style.height = px + "px";
+  const g = c.getContext("2d"); g.imageSmoothingQuality = "high";
+  g.drawImage(source, 0, 0, c.width, c.height);
+  return c;
+}
+
+// ---------------------------------------------------------------- UI
+const ids = ["corals", "branch", "thick", "margin", "blob", "dots", "overlap", "ring", "gap"];
+const pct = new Set(["thick", "margin", "blob", "ring", "gap", "overlap"]);
+function opts(s = seed) {
+  const o = { seed: s };
+  for (const id of ids) o[id] = +$(id).value;
+  return o;
+}
+let pending = false;
+function update() {
+  for (const id of ids) $(id + "V").textContent = pct.has(id) ? (+$(id).value * 100).toFixed(1) + "%" : $(id).value;
+  $("seedV").textContent = seed;
+  if (pending) return;
+  pending = true;
+  requestAnimationFrame(() => {
+    pending = false;
+    const r = render(generate(opts()), 840);
+    const h = $("hero").getContext("2d"); h.clearRect(0, 0, 840, 840); h.drawImage(r, 0, 0);
+    $("caption").textContent = `Seed ${seed}`;
+    for (const id of ["light", "dark"]) $(id).replaceChildren(...[96, 64, 40, 24, 16].map((px) => small(r, px)));
+    const figs = [];
+    for (let s = seed - 4; s <= seed + 7; s++) {
+      if (s < 1) continue;
+      const f = document.createElement("figure");
+      if (s === seed) f.className = "on";
+      f.appendChild(render(generate(opts(s)), 300));
+      f.append(`Seed ${s}`);
+      f.onclick = () => { seed = s; update(); };
+      figs.push(f);
+    }
+    $("thumbs").replaceChildren(...figs);
+  });
+}
+for (const id of ids) $(id).oninput = update;
+$("next").onclick = () => { seed++; update(); };
+$("prev").onclick = () => { seed = Math.max(1, seed - 1); update(); };
+$("save").onclick = () => {
+  const a = document.createElement("a");
+  a.download = `logo-procedural-seed${seed}.png`;
+  a.href = render(generate(opts()), 1300).toDataURL("image/png"); a.click();
+};
+update();
+</script>
+</body>
+</html>

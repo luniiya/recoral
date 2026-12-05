@@ -2,6 +2,7 @@ import { APP_VERSION, isValidUsername, type ExportFormat, type StorageFormat, ty
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import type { Server } from "bun";
 import { getBulkJob, startBulkJob } from "./bulkJobs";
 import {
 	adminCreateUser,
@@ -33,13 +34,33 @@ import {
 	getRecording,
 	globalStorageBytes,
 	listRecordings,
+	NotAudioError,
 	purgeExpiredTrash,
 	QuotaError,
 	searchRecordings,
 	updateRecording,
 	userStorageBytes
 } from "./recordings";
-import { contentDisposition, EXPORT_FORMATS, exportAudio, exportFilename, exportTarget, STORAGE_FORMATS } from "./audioExport";
+import {
+	contentDisposition,
+	EXPORT_FORMATS,
+	exportAudio,
+	exportFilename,
+	exportTarget,
+	servedAudioMime,
+	STORAGE_FORMATS
+} from "./audioExport";
+import {
+	applySecurityHeaders,
+	clientIp,
+	isAllowedOrigin,
+	PayloadTooLargeError,
+	payloadTooLargeResponse,
+	readFormDataCapped,
+	readJson,
+	setInlineScriptSources,
+	SMALL_JSON_LIMIT
+} from "./http";
 import { buildExportArchive, getExportStats } from "./dataExport";
 import { getRecoralImportJob, startRecoralImport } from "./recoralImport";
 import { subscribe as subscribeToEvents } from "./realtime";
@@ -52,10 +73,29 @@ const webDir = new URL("../../web/build/", import.meta.url);
 const MAX_AVATAR_LENGTH = 2_000_000; // ~1.5MB decoded, generous for a small profile picture
 const MAX_BACKGROUND_LENGTH = 22_369_622; // 16MiB decoded (base64 inflates by 4/3), a full-bleed page background needs more room
 
+// Body size limits per route (see http.ts). JSON bodies that carry an image
+// get a bit of room over the image limits above.
+const ACCOUNT_JSON_LIMIT = MAX_AVATAR_LENGTH + 64 * 1024;
+const ADMIN_SETTINGS_JSON_LIMIT = MAX_BACKGROUND_LENGTH + 64 * 1024;
+const RECORDING_JSON_LIMIT = 8 * 1024 * 1024; // a transcript can be up to 2M characters
+const BULK_JSON_LIMIT = 4 * 1024 * 1024; // tens of thousands of selected ids
+// One recording upload. Hours of lossless audio fit easily; storage quotas
+// still apply on top. Override with MAX_RECORDING_UPLOAD_MB.
+const MAX_RECORDING_UPLOAD_BYTES = (Number(process.env.MAX_RECORDING_UPLOAD_MB) || 4096) * 1024 * 1024;
+// Multipart framing around the file in an import upload.
+const MULTIPART_SLACK_BYTES = 1024 * 1024;
+
+// Avatars and the login background are only ever data: URLs of an image
+// (read from a picked file client-side). Anything else, like an external URL
+// that would make every viewer's browser fetch from a third party, is refused.
+function isImageDataUrl(value: string): boolean {
+	return /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]*$/i.test(value);
+}
+
 const TRANSCRIPTION_MODELS: TranscriptionModel[] = ["tiny", "base", "small", "medium", "large"];
 
 async function readRegisterBody(req: Request) {
-	const body = await req.json();
+	const body = await readJson(req, SMALL_JSON_LIMIT);
 	const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
 	const email = typeof body.email === "string" && body.email.trim() ? body.email.trim().toLowerCase() : null;
 	const password = typeof body.password === "string" ? body.password : "";
@@ -72,7 +112,7 @@ async function readRegisterBody(req: Request) {
 }
 
 async function readLoginBody(req: Request) {
-	const body = await req.json();
+	const body = await readJson(req, SMALL_JSON_LIMIT);
 	const identifier = typeof body.identifier === "string" ? body.identifier.trim().toLowerCase() : "";
 	const password = typeof body.password === "string" ? body.password : "";
 	if (!identifier || !password) throw new Error("Username/email and password are required");
@@ -105,6 +145,7 @@ class UnauthorizedError extends Error {}
 class ForbiddenError extends Error {}
 
 function authErrorResponse(err: unknown) {
+	if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
 	if (err instanceof ForbiddenError) return new Response(null, { status: 403 });
 	if (err instanceof UnauthorizedError) return new Response(null, { status: 401 });
 	// Anything else here is an actual bug, not an auth failure, log it so it
@@ -116,15 +157,15 @@ function authErrorResponse(err: unknown) {
 
 // Only needed for the mobile app: it's loaded from a local WebView origin and
 // talks to a genuinely different, user-picked server origin, unlike the
-// desktop webUI (always same-origin, never needed this before). Reflects the
-// request's own Origin back rather than a fixed value since the server
-// itself has no way to know every mobile client's origin in advance, and
-// credentialed requests can't use a wildcard "*" anyway.
+// desktop webUI (always same-origin, never needs CORS). Only origins on the
+// allowlist in http.ts (the app's own WebView origins, plus CORS_ORIGINS)
+// get CORS headers back. Reflecting any Origin, as before, let any website a
+// logged-in user visited read their whole library through their cookie.
 const CORS_METHODS = "GET, POST, PATCH, DELETE, OPTIONS";
 const CORS_HEADERS = "Content-Type, Authorization";
 
-function corsHeaders(origin: string | null): HeadersInit {
-	if (!origin) return {};
+function corsHeaders(origin: string | null): Record<string, string> {
+	if (!isAllowedOrigin(origin)) return origin ? { Vary: "Origin" } : {};
 	return {
 		"Access-Control-Allow-Origin": origin,
 		"Access-Control-Allow-Credentials": "true",
@@ -133,17 +174,21 @@ function corsHeaders(origin: string | null): HeadersInit {
 }
 
 function preflightResponse(origin: string | null) {
-	return new Response(null, {
+	const res = new Response(null, {
 		status: 204,
-		headers: {
-			...corsHeaders(origin),
-			"Access-Control-Allow-Methods": CORS_METHODS,
-			"Access-Control-Allow-Headers": CORS_HEADERS
-		}
+		headers: isAllowedOrigin(origin)
+			? {
+					...corsHeaders(origin),
+					"Access-Control-Allow-Methods": CORS_METHODS,
+					"Access-Control-Allow-Headers": CORS_HEADERS
+				}
+			: corsHeaders(origin)
 	});
+	return applySecurityHeaders(res, "api");
 }
 
-type RouteHandler = (req: never) => Response | Promise<Response>;
+type RouteRequest = Request & { params: Record<string, string> };
+type RouteHandler = (req: RouteRequest, server: Server<undefined>) => Response | Promise<Response>;
 type RouteValue = RouteHandler | Record<string, RouteHandler>;
 
 // Previously the server logged almost nothing during normal operation (one
@@ -159,47 +204,53 @@ function logRequest(req: Request, res: Response, startedAt: number) {
 	console.log(`${req.method} ${new URL(req.url).pathname} ${res.status} ${ms}ms`);
 }
 
-function withCors<T extends Record<string, RouteValue>>(routes: T): T {
+function withCors(routes: Record<string, RouteValue>): Record<string, RouteValue> {
 	const wrapped: Record<string, RouteValue> = {};
+
+	const finish = async (fn: RouteHandler, req: RouteRequest, server: Server<undefined>) => {
+		const origin = req.headers.get("origin");
+		const startedAt = performance.now();
+		let res: Response;
+		try {
+			res = await fn(req, server);
+		} catch (err) {
+			if (!(err instanceof PayloadTooLargeError)) throw err;
+			res = payloadTooLargeResponse(err);
+		}
+		logRequest(req, res, startedAt);
+		for (const [key, val] of Object.entries(corsHeaders(origin))) res.headers.set(key, val);
+		return applySecurityHeaders(res, "api");
+	};
 
 	for (const [path, value] of Object.entries(routes)) {
 		if (typeof value === "function") {
-			wrapped[path] = async (req: Request) => {
-				const origin = req.headers.get("origin");
-				if (req.method === "OPTIONS") return preflightResponse(origin);
-				const startedAt = performance.now();
-				const res = await value(req as never);
-				logRequest(req, res, startedAt);
-				for (const [key, val] of Object.entries(corsHeaders(origin))) res.headers.set(key, val as string);
-				return res;
+			wrapped[path] = (req, server) => {
+				if (req.method === "OPTIONS") return preflightResponse(req.headers.get("origin"));
+				return finish(value, req, server);
 			};
 		} else {
 			const methods: Record<string, RouteHandler> = {};
 			for (const [method, fn] of Object.entries(value)) {
-				methods[method] = async (req: Request) => {
-					const origin = req.headers.get("origin");
-					const startedAt = performance.now();
-					const res = await fn(req as never);
-					logRequest(req, res, startedAt);
-					for (const [key, val] of Object.entries(corsHeaders(origin))) res.headers.set(key, val as string);
-					return res;
-				};
+				methods[method] = (req, server) => finish(fn, req, server);
 			}
-			methods.OPTIONS = (req: Request) => preflightResponse(req.headers.get("origin"));
+			methods.OPTIONS = (req) => preflightResponse(req.headers.get("origin"));
 			wrapped[path] = methods;
 		}
 	}
 
-	return wrapped as T;
+	return wrapped;
 }
 
 const server = Bun.serve({
 	port: Number(process.env.PORT) || 7245,
 	// Bun's default is 128MiB, which a real Google Takeout export (hundreds
-	// of recordings) blows past easily. This is just the hard technical
-	// ceiling; the actual admin-configurable limit (Settings.maxImportSizeMb,
-	// default 1GiB) is enforced in the /api/import/takeout route itself.
-	maxRequestBodySize: 10 * 1024 * 1024 * 1024,
+	// of recordings) blows past easily. Bun only has this one server-wide
+	// limit, so it's just the hard technical ceiling (the largest import an
+	// admin can allow, 10GiB, plus multipart framing). Every route enforces
+	// its own much smaller limit while reading the body (see http.ts), and
+	// only after authenticating for the big upload/import routes, so an
+	// anonymous client can't make the server buffer more than a few KiB.
+	maxRequestBodySize: 10 * 1024 * 1024 * 1024 + 16 * 1024 * 1024,
 	// Bun's default idle timeout is 10s. /api/export streams a zip of the
 	// user's whole library (dataExport.ts), which for a four-figure library
 	// can go quiet for longer than that while archiving/compressing between
@@ -226,18 +277,21 @@ const server = Bun.serve({
 					);
 					return Response.json({ ...user, token }, { headers: { "Set-Cookie": sessionCookie(token) } });
 				} catch (err) {
+					if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
 					return Response.json({ error: (err as Error).message }, { status: 400 });
 				}
 			}
 		},
 
 		"/api/auth/login": {
-			POST: async (req) => {
+			POST: async (req, server) => {
 				try {
 					const { identifier, password } = await readLoginBody(req);
-					const { user, token } = await login(identifier, password, req.headers.get("user-agent"));
+					const ip = clientIp(req, server.requestIP(req)?.address ?? null);
+					const { user, token } = await login(identifier, password, req.headers.get("user-agent"), ip);
 					return Response.json({ ...user, token }, { headers: { "Set-Cookie": sessionCookie(token) } });
 				} catch (err) {
+					if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
 					return Response.json({ error: (err as Error).message }, { status: 401 });
 				}
 			}
@@ -259,7 +313,7 @@ const server = Bun.serve({
 			PATCH: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json();
+					const body = await readJson(req, ACCOUNT_JSON_LIMIT);
 					const updates: {
 						accentHue?: number;
 						avatar?: string | null;
@@ -275,6 +329,9 @@ const server = Bun.serve({
 						if (body.avatar.length > MAX_AVATAR_LENGTH) {
 							return Response.json({ error: "Image is too large" }, { status: 413 });
 						}
+						if (!isImageDataUrl(body.avatar)) {
+							return Response.json({ error: "The avatar must be an uploaded image" }, { status: 400 });
+						}
 						updates.avatar = body.avatar;
 					}
 					if (typeof body.username === "string") updates.username = body.username.trim().toLowerCase();
@@ -285,8 +342,9 @@ const server = Bun.serve({
 					if (typeof body.password === "string" && body.password) updates.password = body.password;
 					if (typeof body.currentPassword === "string") updates.currentPassword = body.currentPassword;
 
-					return Response.json(await updateAccount(user.id, updates));
+					return Response.json(await updateAccount(user.id, updates, tokenFromRequest(req)));
 				} catch (err) {
+					if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
 					if (err instanceof UnauthorizedError) return new Response(null, { status: 401 });
 					return Response.json({ error: (err as Error).message }, { status: 400 });
 				}
@@ -294,7 +352,7 @@ const server = Bun.serve({
 			DELETE: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json().catch(() => ({}));
+					const body = await readJson(req, SMALL_JSON_LIMIT).catch(() => ({}));
 					const currentPassword = typeof body.currentPassword === "string" ? body.currentPassword : "";
 					await deleteOwnAccount(user.id, currentPassword);
 					return new Response(null, { status: 204, headers: { "Set-Cookie": clearSessionCookie() } });
@@ -341,11 +399,12 @@ const server = Bun.serve({
 			POST: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json();
+					const body = await readJson(req, SMALL_JSON_LIMIT);
 					const name = typeof body.name === "string" ? body.name : "";
 					const hue = typeof body.hue === "number" ? body.hue : 26;
 					return Response.json(createTag(user.id, name, hue), { status: 201 });
 				} catch (err) {
+					if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
 					if (err instanceof UnauthorizedError) return new Response(null, { status: 401 });
 					return Response.json({ error: (err as Error).message }, { status: 400 });
 				}
@@ -356,13 +415,14 @@ const server = Bun.serve({
 			PATCH: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json();
+					const body = await readJson(req, SMALL_JSON_LIMIT);
 					const updates: { name?: string; hue?: number; trashed?: boolean } = {};
 					if (typeof body.name === "string") updates.name = body.name;
 					if (typeof body.hue === "number") updates.hue = body.hue;
 					if (typeof body.trashed === "boolean") updates.trashed = body.trashed;
 					return Response.json(updateTag(user.id, req.params.id, updates));
 				} catch (err) {
+					if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
 					if (err instanceof UnauthorizedError) return new Response(null, { status: 401 });
 					return Response.json({ error: (err as Error).message }, { status: 400 });
 				}
@@ -390,7 +450,7 @@ const server = Bun.serve({
 			POST: async (req) => {
 				try {
 					requireAdmin(req);
-					const body = await req.json();
+					const body = await readJson(req, SMALL_JSON_LIMIT);
 					const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : "";
 					const email =
 						typeof body.email === "string" && body.email.trim() ? body.email.trim().toLowerCase() : null;
@@ -416,7 +476,7 @@ const server = Bun.serve({
 			PATCH: async (req) => {
 				try {
 					const admin = requireAdmin(req);
-					const body = await req.json();
+					const body = await readJson(req, SMALL_JSON_LIMIT);
 					const updates: { isAdmin?: boolean; storageLimitMb?: number | null; password?: string } = {};
 
 					if (typeof body.isAdmin === "boolean") {
@@ -430,7 +490,7 @@ const server = Bun.serve({
 					}
 					if (typeof body.password === "string" && body.password) updates.password = body.password;
 
-					return Response.json(await adminUpdateUser(req.params.id, updates));
+					return Response.json(await adminUpdateUser(req.params.id, updates, tokenFromRequest(req)));
 				} catch (err) {
 					// A plain thrown Error here (weak password, "User not found") is a
 					// real validation message the client should see, not an auth
@@ -461,7 +521,7 @@ const server = Bun.serve({
 			PATCH: async (req) => {
 				try {
 					requireAdmin(req);
-					const body = await req.json();
+					const body = await readJson(req, ADMIN_SETTINGS_JSON_LIMIT);
 					const updates: {
 						defaultAccentHue?: number | null;
 						signupEnabled?: boolean;
@@ -483,6 +543,9 @@ const server = Bun.serve({
 					else if (typeof body.backgroundImage === "string") {
 						if (body.backgroundImage.length > MAX_BACKGROUND_LENGTH) {
 							return Response.json({ error: "Image is too large" }, { status: 413 });
+						}
+						if (!isImageDataUrl(body.backgroundImage)) {
+							return Response.json({ error: "The background must be an uploaded image" }, { status: 400 });
 						}
 						updates.backgroundImage = body.backgroundImage;
 					}
@@ -534,7 +597,10 @@ const server = Bun.serve({
 			POST: async (req) => {
 				try {
 					const user = requireUser(req);
-					const form = await req.formData();
+					// Refuse an upload that can't fit before reading any of it.
+					const declared = Number(req.headers.get("content-length") ?? 0);
+					if (declared > 0) checkStorageQuota(user.id, user.storageLimitMb, Math.max(0, declared - MULTIPART_SLACK_BYTES));
+					const form = await readFormDataCapped(req, MAX_RECORDING_UPLOAD_BYTES, "That recording is too large to upload");
 					const file = form.get("file");
 					const title = form.get("title");
 					const description = form.get("description");
@@ -573,6 +639,10 @@ const server = Bun.serve({
 						return Response.json({ error: err.message, existing: err.existing }, { status: 409 });
 					}
 					if (err instanceof QuotaError) return Response.json({ error: err.message }, { status: 413 });
+					// Not audio by name or type. Never hit by the phone's outbox
+					// (its recordings are always audio/*), so refusing here can't
+					// leave an upload retrying forever.
+					if (err instanceof NotAudioError) return Response.json({ error: err.message }, { status: 415 });
 					return authErrorResponse(err) ?? Response.json({ error: (err as Error).message }, { status: 400 });
 				}
 			}
@@ -619,7 +689,7 @@ const server = Bun.serve({
 			PATCH: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json();
+					const body = await readJson(req, RECORDING_JSON_LIMIT);
 					const updates: {
 						title?: string;
 						description?: string;
@@ -687,7 +757,7 @@ const server = Bun.serve({
 			POST: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json();
+					const body = await readJson(req, BULK_JSON_LIMIT);
 					const ids = Array.isArray(body.ids) ? (body.ids as string[]) : [];
 					const updates: { trashed?: boolean; archived?: boolean; favorite?: boolean } = {};
 					if (typeof body.trashed === "boolean") updates.trashed = body.trashed;
@@ -705,7 +775,7 @@ const server = Bun.serve({
 			POST: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json();
+					const body = await readJson(req, BULK_JSON_LIMIT);
 					const ids = Array.isArray(body.ids) ? (body.ids as string[]) : [];
 					const job = startBulkJob(user.id, ids, (id) => deleteRecording(user.id, id));
 					return Response.json({ jobId: job.id }, { status: 202 });
@@ -724,7 +794,7 @@ const server = Bun.serve({
 			POST: async (req) => {
 				try {
 					const user = requireUser(req);
-					const body = await req.json();
+					const body = await readJson(req, BULK_JSON_LIMIT);
 					const ids = Array.isArray(body.ids) ? (body.ids as string[]) : [];
 					const tagIds = Array.isArray(body.tagIds) ? (body.tagIds as string[]) : [];
 					const job = startBulkJob(user.id, ids, (id) => {
@@ -754,26 +824,37 @@ const server = Bun.serve({
 		// can't read a JSON error body anyway, an outright 401 is enough for it
 		// to stop retrying with the same bad token.
 		"/api/events": (req) => {
-			const user = userFromRequest(req);
+			const user = userFromRequest(req, true);
 			if (!user) return new Response(null, { status: 401 });
 			return subscribeToEvents(user.id);
 		},
 
+		// One of the three routes that accept ?token= (see tokenFromRequest),
+		// for <audio src>. The file is user-supplied content, so it's only
+		// ever served as an allowlisted audio type (anything else becomes an
+		// opaque download), with nosniff and a sandboxing CSP added by
+		// applySecurityHeaders, so it can never run as a page on this origin.
 		"/api/recordings/:id/audio": (req) => {
-			const user = userFromRequest(req);
+			const user = userFromRequest(req, true);
 			if (!user) return new Response(null, { status: 401 });
 
 			const audio = getAudioFile(user.id, req.params.id);
 			if (!audio) return new Response(null, { status: 404 });
 
-			return new Response(Bun.file(audio.path), { headers: { "Content-Type": audio.mimeType } });
+			const mimeType = servedAudioMime(audio.mimeType);
+			return new Response(Bun.file(audio.path), {
+				headers: {
+					"Content-Type": mimeType,
+					"Content-Disposition": mimeType === "application/octet-stream" ? "attachment" : "inline"
+				}
+			});
 		},
 
 		// Download/share in the format the user picked (?format=, see
 		// ExportFormat), converted on the fly; /audio above stays the stored
 		// file for playback. No format = m4a, what older clients expect.
 		"/api/recordings/:id/export": async (req) => {
-			const user = userFromRequest(req);
+			const user = userFromRequest(req, true);
 			if (!user) return new Response(null, { status: 401 });
 
 			const audio = getAudioFile(user.id, req.params.id);
@@ -789,7 +870,7 @@ const server = Bun.serve({
 				const bytes = await exportAudio(audio.path, audio.mimeType, format);
 				const target = exportTarget(audio.path, audio.mimeType, format);
 				const filename = exportFilename(params.get("name"), target.extension);
-				return new Response(bytes, {
+				return new Response(bytes as Uint8Array<ArrayBuffer>, {
 					headers: { "Content-Type": target.mimeType, "Content-Disposition": contentDisposition(filename) }
 				});
 			} catch (err) {
@@ -857,7 +938,9 @@ const server = Bun.serve({
 
 					// Check Content-Length against the admin-configured limit before
 					// parsing the multipart body, so an oversized upload is rejected
-					// without first buffering the whole thing into memory.
+					// without first buffering the whole thing into memory. A body
+					// without one (chunked) is still cut off at the same limit
+					// while it's read, see readFormDataCapped.
 					const contentLength = Number(req.headers.get("content-length") ?? 0);
 					const maxImportSizeMb = getSettings().maxImportSizeMb;
 					if (contentLength > maxImportSizeMb * 1024 * 1024) {
@@ -867,7 +950,11 @@ const server = Bun.serve({
 						);
 					}
 
-					const form = await req.formData();
+					const form = await readFormDataCapped(
+						req,
+						maxImportSizeMb * 1024 * 1024 + MULTIPART_SLACK_BYTES,
+						`That file is larger than the ${maxImportSizeMb}MB import limit set by your server admin`
+					);
 					const file = form.get("file");
 					if (!(file instanceof File)) {
 						return Response.json({ error: "A Google Takeout .zip file is required" }, { status: 400 });
@@ -911,7 +998,11 @@ const server = Bun.serve({
 						);
 					}
 
-					const form = await req.formData();
+					const form = await readFormDataCapped(
+						req,
+						maxImportSizeMb * 1024 * 1024 + MULTIPART_SLACK_BYTES,
+						`That file is larger than the ${maxImportSizeMb}MB import limit set by your server admin`
+					);
 					const file = form.get("file");
 					if (!(file instanceof File)) {
 						return Response.json({ error: "A recoral export .zip file is required" }, { status: 400 });
@@ -958,7 +1049,7 @@ const server = Bun.serve({
 					const user = requireUser(req);
 					const archive = buildExportArchive(user.id);
 					const filename = `recoral-export-${new Date().toISOString().slice(0, 10)}.zip`;
-					return new Response(Readable.toWeb(archive) as ReadableStream, {
+					return new Response(Readable.toWeb(archive) as unknown as ReadableStream, {
 						headers: {
 							"Content-Type": "application/zip",
 							"Content-Disposition": `attachment; filename="${filename}"`
@@ -975,17 +1066,27 @@ const server = Bun.serve({
 		const filePath = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
 		const file = Bun.file(new URL(filePath, webDir));
 
-		if (await file.exists()) return new Response(file);
+		if (!filePath.endsWith(".html") && (await file.exists())) {
+			return applySecurityHeaders(new Response(file), "static");
+		}
 
-		// SPA fallback so client-side routes resolve on refresh
+		// SPA fallback so client-side routes resolve on refresh. Read as text
+		// so the page CSP can allow its inline bootstrap script by hash.
 		const index = Bun.file(new URL("index.html", webDir));
-		if (await index.exists()) return new Response(index);
+		if (await index.exists()) {
+			const html = await index.text();
+			setInlineScriptSources(html);
+			return applySecurityHeaders(
+				new Response(html, { headers: { "Content-Type": "text/html;charset=utf-8" } }),
+				"page"
+			);
+		}
 
-		return new Response("Not Found", { status: 404 });
+		return applySecurityHeaders(new Response("Not Found", { status: 404 }), "api");
 	},
 	error(err) {
 		console.error(err);
-		return new Response("Internal Server Error", { status: 500 });
+		return applySecurityHeaders(new Response("Internal Server Error", { status: 500 }), "api");
 	}
 });
 

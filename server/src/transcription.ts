@@ -29,9 +29,13 @@ const MAX_TRANSCRIPTION_ATTEMPTS = 3;
 
 // Long recordings legitimately need longer than a fixed limit (CPU whisper
 // can run slower than real time), so the limit grows with the audio.
+// Capped too, so one recording with a bogus duration can't hold the shared
+// queue (every user's transcriptions) for days.
 const MIN_TIMEOUT_MS = 30 * 60 * 1000;
+const MAX_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 function timeoutFor(durationSeconds: number): number {
-	return Math.max(MIN_TIMEOUT_MS, Math.round(durationSeconds * 2 * 1000));
+	const scaled = Number.isFinite(durationSeconds) ? Math.round(durationSeconds * 2 * 1000) : 0;
+	return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, scaled));
 }
 
 // `manual` = the user pressed retry: start over with a fresh attempt count.

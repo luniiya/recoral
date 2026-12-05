@@ -1,8 +1,9 @@
-import { createWriteStream, mkdtempSync, rmSync } from "node:fs";
+import { createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import yauzl from "yauzl";
+import { chargeEntry, createZipBudget, ZipLimitError } from "./zipLimits";
 import { checkStorageQuota, createRecording, DuplicateError, QuotaError } from "./recordings";
 import { enqueueTranscription } from "./transcription";
 
@@ -80,12 +81,26 @@ function extractZip(zipPath: string, workDir: string): Promise<{ manifest: Map<s
 	const manifest = new Map<string, ManifestEntry>();
 	const transcripts = new Map<string, string>();
 
+	const budget = createZipBudget(statSync(zipPath).size);
+
 	return new Promise((resolve, reject) => {
 		yauzl.open(zipPath, { lazyEntries: true }, (err, zipfile) => {
 			if (err || !zipfile) {
 				reject(err ?? new Error("Failed to open the Takeout archive"));
 				return;
 			}
+
+			// Stops the whole import as soon as the archive passes a cap.
+			const charge = (entry: yauzl.Entry, isText = false) => {
+				try {
+					chargeEntry(budget, entry, isText);
+					return true;
+				} catch (err) {
+					zipfile.close();
+					reject(err instanceof ZipLimitError ? err : new Error("Failed to read the Takeout archive"));
+					return false;
+				}
+			};
 
 			zipfile.readEntry();
 
@@ -100,6 +115,7 @@ function extractZip(zipPath: string, workDir: string): Promise<{ manifest: Map<s
 
 				if (base.endsWith(SUMMARY_SUFFIX)) {
 					const key = base.slice(0, -SUMMARY_SUFFIX.length);
+					if (!charge(entry, true)) return;
 					zipfile.openReadStream(entry, (err, readStream) => {
 						if (err || !readStream) {
 							zipfile.readEntry();
@@ -120,6 +136,7 @@ function extractZip(zipPath: string, workDir: string): Promise<{ manifest: Map<s
 				const ext = dot === -1 ? "" : base.slice(dot + 1).toLowerCase();
 
 				if (AUDIO_EXTENSIONS.has(ext)) {
+					if (!charge(entry)) return;
 					const key = base.slice(0, dot);
 					const tempPath = join(workDir, `${crypto.randomUUID()}.${ext}`);
 					zipfile.openReadStream(entry, (err, readStream) => {

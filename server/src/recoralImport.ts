@@ -1,8 +1,9 @@
-import { createWriteStream, mkdtempSync, rmSync } from "node:fs";
+import { createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import { readFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import yauzl from "yauzl";
+import { chargeEntry, createZipBudget, ZipLimitError } from "./zipLimits";
 import type { ExportManifest } from "./dataExport";
 import { attachTag, checkStorageQuota, createRecording, DuplicateError, QuotaError, updateRecording } from "./recordings";
 import { createTag, listTags } from "./tags";
@@ -45,12 +46,26 @@ function extractZip(zipPath: string, workDir: string): Promise<{ manifest: Expor
 	const audioPaths = new Map<string, string>();
 	let manifest: ExportManifest | null = null;
 
+	const budget = createZipBudget(statSync(zipPath).size);
+
 	return new Promise((resolve, reject) => {
 		yauzl.open(zipPath, { lazyEntries: true }, (err, zipfile) => {
 			if (err || !zipfile) {
 				reject(err ?? new Error("Failed to open the export archive"));
 				return;
 			}
+
+			// Stops the whole import as soon as the archive passes a cap.
+			const charge = (entry: yauzl.Entry, isText = false) => {
+				try {
+					chargeEntry(budget, entry, isText);
+					return true;
+				} catch (err) {
+					zipfile.close();
+					reject(err instanceof ZipLimitError ? err : new Error("Failed to read the export archive"));
+					return false;
+				}
+			};
 
 			zipfile.readEntry();
 
@@ -62,6 +77,7 @@ function extractZip(zipPath: string, workDir: string): Promise<{ manifest: Expor
 				}
 
 				if (name === "manifest.json") {
+					if (!charge(entry, true)) return;
 					zipfile.openReadStream(entry, (err, readStream) => {
 						if (err || !readStream) {
 							zipfile.readEntry();
@@ -83,6 +99,7 @@ function extractZip(zipPath: string, workDir: string): Promise<{ manifest: Expor
 				}
 
 				if (name.startsWith("recordings/")) {
+					if (!charge(entry)) return;
 					const tempPath = join(workDir, `${crypto.randomUUID()}${name.slice(name.lastIndexOf("."))}`);
 					zipfile.openReadStream(entry, (err, readStream) => {
 						if (err || !readStream) {

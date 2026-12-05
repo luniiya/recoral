@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recoral logo: round 2 with a gap dial</title>
+<style>
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #f4f4f6; color: #1d1d22; }
+  main { display: grid; grid-template-columns: 360px 1fr; gap: 28px; padding: 28px 40px; align-items: start; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .panel { background: #fff; border-radius: 18px; padding: 20px; box-shadow: 0 1px 3px rgb(0 0 0 / .08); }
+  label { display: block; margin: 18px 0 4px; font-weight: 600; }
+  label span { float: right; font-weight: 400; color: #666; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  .styles { display: flex; gap: 6px; margin-top: 6px; }
+  .styles button, .actions button { flex: 1; padding: 8px; border-radius: 10px; border: 1px solid #ddd; background: #fff; font: inherit; cursor: pointer; }
+  .styles button.on { background: #1d1d22; color: #fff; border-color: #1d1d22; }
+  .actions { display: flex; gap: 6px; margin-top: 22px; }
+  .note { color: #666; font-size: 13px; margin-top: 14px; }
+  .views { display: grid; gap: 20px; }
+  .compare { display: flex; gap: 20px; flex-wrap: wrap; }
+  .compare figure { margin: 0; background: #fff; border-radius: 18px; padding: 16px; text-align: center; color: #666; font-size: 13px; }
+  .compare canvas, .compare img { width: 420px; height: 420px; display: block; }
+  .sizes { display: flex; gap: 12px; }
+  .sizes > div { flex: 1; display: flex; align-items: center; justify-content: space-evenly; padding: 14px 8px; border-radius: 14px; }
+  .light { background: #fff; border: 1px solid #eee; }
+  .dark { background: #17171c; }
+  .icon { border-radius: 22%; background: #fff; display: grid; place-items: center; overflow: hidden; }
+  .dark .icon { background: #24242b; }
+</style>
+</head>
+<body>
+<main>
+  <div class="panel">
+    <h1>Round 2, with a dial</h1>
+    <div class="note" style="margin-top:0">Round 2's method (every coral piece starts the same distance from the button), live in the browser. Drag to taste.</div>
+
+    <label>Gap between button and coral <span id="gapV"></span></label>
+    <input id="gap" type="range" min="0" max="0.2" step="0.005" value="0.09">
+
+    <label>Button size <span id="ringV"></span></label>
+    <input id="ring" type="range" min="0.3" max="0.6" step="0.005" value="0.46">
+
+    <label>Button style</label>
+    <div class="styles">
+      <button data-style="disc" class="on">Shaded disc</button>
+      <button data-style="darkgap">Dark gap</button>
+      <button data-style="original">Original</button>
+    </div>
+
+    <div class="actions">
+      <button id="reset">Round 2 values</button>
+      <button id="save">Save PNG (1300 px)</button>
+    </div>
+    <div class="note">Round 2 was gap 4.5%, button 46%. Your current logo's button is about 36%.</div>
+  </div>
+
+  <div class="views">
+    <div class="compare">
+      <figure><img src="logo-colored.png"><figcaption>Current</figcaption></figure>
+      <figure><canvas id="hero" width="840" height="840"></canvas><figcaption id="caption"></figcaption></figure>
+    </div>
+    <div class="sizes">
+      <div class="light" id="light"></div>
+      <div class="dark" id="dark"></div>
+    </div>
+    <div class="sizes">
+      <div class="light" id="lightIcons"></div>
+      <div class="dark" id="darkIcons"></div>
+    </div>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let style = "disc";
+let src; // { data, w, h, R, cx, cy, oldRing, rin }
+const BINS = 720;
+
+// ---- Analyse the source once: where the coral starts, per angle (warp2.py).
+function analyse(img) {
+  const c = document.createElement("canvas");
+  c.width = img.width; c.height = img.height;
+  const g = c.getContext("2d"); g.drawImage(img, 0, 0);
+  const { data } = g.getImageData(0, 0, c.width, c.height);
+  const w = c.width, h = c.height, cx = w / 2, cy = h / 2, R = w / 2;
+  let oldRing = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4;
+    if (data[i] > 180 && data[i + 1] < 70 && data[i + 2] < 70 && data[i + 3] > 200) {
+      const d = Math.hypot(x - cx, y - cy);
+      if (d < R * 0.5 && d > oldRing) oldRing = d;
+    }
+  }
+  let rin = new Float64Array(BINS).fill(R * 0.98);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (data[(y * w + x) * 4 + 3] <= 128) continue;
+    const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy);
+    if (d <= oldRing + 6) continue;
+    const b = Math.floor((Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI) * BINS) % BINS;
+    if (d < rin[b]) rin[b] = d;
+  }
+  // Bridge gaps between pieces (min over ±5°), cap, then smooth.
+  const win = 10, m = new Float64Array(BINS);
+  for (let i = 0; i < BINS; i++) {
+    let v = Infinity;
+    for (let k = -win; k <= win; k++) v = Math.min(v, rin[(i + k + BINS) % BINS]);
+    m[i] = Math.min(v, R * 0.66);
+  }
+  const ker = []; let ks = 0;
+  for (let k = -24; k <= 24; k++) { const v = Math.exp(-0.5 * (k / 8) ** 2); ker.push(v); ks += v; }
+  rin = new Float64Array(BINS);
+  for (let i = 0; i < BINS; i++) {
+    let v = 0;
+    for (let k = -24; k <= 24; k++) v += m[(i + k + BINS) % BINS] * ker[k + 24];
+    rin[i] = v / ks;
+  }
+  return { img, data, w, h, R, cx, cy, oldRing, rin };
+}
+
+// ---- Render at N px: warp the coral, then draw the button.
+function render(N, ringRatio, gapRatio) {
+  const { data, w, h, R, cx, cy, rin, oldRing, img } = src;
+  const out = document.createElement("canvas"); out.width = out.height = N;
+  const g = out.getContext("2d");
+  const od = g.createImageData(N, N), o = od.data;
+  const s = w / N; // source px per output px
+  const T = (ringRatio + gapRatio) * R;
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const dx = (x + 0.5) * s - cx, dy = (y + 0.5) * s - cy, d = Math.hypot(dx, dy);
+    if (d < T) continue;
+    const b = Math.floor((Math.atan2(dy, dx) + Math.PI) / (2 * Math.PI) * BINS) % BINS;
+    const r0 = rin[b];
+    const rs = r0 + (d - T) * (R - r0) / (R - T);
+    const k = rs / d, sx = cx + dx * k - 0.5, sy = cy + dy * k - 0.5;
+    const x0 = Math.max(0, Math.min(w - 2, Math.floor(sx))), y0 = Math.max(0, Math.min(h - 2, Math.floor(sy)));
+    const fx = Math.min(1, Math.max(0, sx - x0)), fy = Math.min(1, Math.max(0, sy - y0));
+    const i00 = (y0 * w + x0) * 4, i10 = i00 + 4, i01 = i00 + w * 4, i11 = i01 + 4;
+    const oi = (y * N + x) * 4;
+    // Premultiplied bilinear so edges don't get dark fringes.
+    const a00 = data[i00 + 3] * (1 - fx) * (1 - fy), a10 = data[i10 + 3] * fx * (1 - fy),
+          a01 = data[i01 + 3] * (1 - fx) * fy, a11 = data[i11 + 3] * fx * fy;
+    const a = a00 + a10 + a01 + a11;
+    if (a <= 0) continue;
+    for (let c = 0; c < 3; c++)
+      o[oi + c] = (data[i00 + c] * a00 + data[i10 + c] * a10 + data[i01 + c] * a01 + data[i11 + c] * a11) / a;
+    o[oi + 3] = a;
+  }
+  g.putImageData(od, 0, 0);
+
+  const ring = ringRatio * R / s, mid = N / 2;
+  if (style === "original") {
+    const rr = oldRing + 2;
+    g.save(); g.beginPath(); g.arc(mid, mid, ring, 0, Math.PI * 2); g.clip();
+    g.drawImage(img, cx - rr, cy - rr, rr * 2, rr * 2, mid - ring, mid - ring, ring * 2, ring * 2);
+    g.restore();
+  } else if (style === "disc") {
+    shadedDisc(g, mid, ring, [240, 20, 20], 0.62);
+  } else {
+    shadedDisc(g, mid, ring, [225, 18, 18], 0.55);
+    shadedDisc(g, mid, ring * 0.84, [150, 8, 8], 0.9);
+    shadedDisc(g, mid, ring * 0.78, [240, 20, 20], 0.62);
+  }
+  return out;
+}
+
+// Flat red, darker toward the rim and the bottom (the original's shadow).
+function shadedDisc(g, mid, radius, base, rim) {
+  const size = Math.ceil(radius * 2) + 4, c = size / 2;
+  const id = g.createImageData(size, size), p = id.data;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const dd = Math.hypot(x + 0.5 - c, y + 0.5 - c - radius * 0.06) / radius;
+    const shade = 1 - (1 - rim) * Math.min(1, Math.max(0, (dd - 0.72) / 0.3)) ** 1.6;
+    const a = Math.min(1, Math.max(0, radius - Math.hypot(x + 0.5 - c, y + 0.5 - c) + 0.5));
+    const i = (y * size + x) * 4;
+    p[i] = base[0] * shade; p[i + 1] = base[1] * shade; p[i + 2] = base[2] * shade; p[i + 3] = a * 255;
+  }
+  const tmp = document.createElement("canvas"); tmp.width = tmp.height = size;
+  tmp.getContext("2d").putImageData(id, 0, 0);
+  g.drawImage(tmp, mid - c, mid - c);
+}
+
+function small(source, px, icon) {
+  const dpr = window.devicePixelRatio || 1;
+  const c = document.createElement("canvas");
+  const inner = icon ? Math.round(px * 0.72) : px;
+  c.width = c.height = Math.round(inner * dpr);
+  c.style.width = c.style.height = inner + "px";
+  const g = c.getContext("2d"); g.imageSmoothingQuality = "high";
+  g.drawImage(source, 0, 0, c.width, c.height);
+  if (!icon) return c;
+  const box = document.createElement("div"); box.className = "icon";
+  box.style.width = box.style.height = px + "px"; box.appendChild(c);
+  return box;
+}
+
+let pending = false;
+function update() {
+  const gap = +$("gap").value, ring = +$("ring").value;
+  $("gapV").textContent = (gap * 100).toFixed(1) + "%";
+  $("ringV").textContent = (ring * 100).toFixed(1) + "%";
+  $("caption").textContent = `${style === "disc" ? "Shaded disc" : style === "darkgap" ? "Dark gap" : "Original button"}, button ${(ring * 100).toFixed(1)}%, gap ${(gap * 100).toFixed(1)}%`;
+  if (!src || pending) return;
+  pending = true;
+  requestAnimationFrame(() => {
+    pending = false;
+    const r = render(840, +$("ring").value, +$("gap").value);
+    const hero = $("hero").getContext("2d");
+    hero.clearRect(0, 0, 840, 840); hero.drawImage(r, 0, 0);
+    for (const id of ["light", "dark"]) $(id).replaceChildren(...[96, 64, 40, 24, 16].map((px) => small(r, px)));
+    for (const id of ["lightIcons", "darkIcons"]) $(id).replaceChildren(...[96, 64, 48].map((px) => small(r, px, true)));
+  });
+}
+
+$("gap").oninput = $("ring").oninput = update;
+document.querySelectorAll(".styles button").forEach((b) => b.onclick = () => {
+  style = b.dataset.style;
+  document.querySelectorAll(".styles button").forEach((x) => x.classList.toggle("on", x === b));
+  update();
+});
+$("reset").onclick = () => { $("gap").value = 0.045; $("ring").value = 0.46; update(); };
+$("save").onclick = () => {
+  const c = render(1300, +$("ring").value, +$("gap").value);
+  const a = document.createElement("a");
+  a.download = `logo-${style}-button${$("ring").value}-gap${$("gap").value}.png`;
+  a.href = c.toDataURL("image/png"); a.click();
+};
+
+const im = new Image();
+im.onload = () => { src = analyse(im); update(); };
+im.src = "source.png";
+update();
+</script>
+</body>
+</html>

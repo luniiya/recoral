@@ -20,6 +20,20 @@ const LAST_SEEN_THROTTLE_MS = 5 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 
+// Sliding expiry: a session nobody has used for this long stops working.
+// last_seen_at is refreshed (throttled, see above) on every request, so a
+// device in regular use never gets logged out.
+const SESSION_IDLE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+// Only a digest of each token is stored (see db.ts), never the token itself.
+export function hashToken(token: string): string {
+	return new Bun.CryptoHasher("sha256").update(token).digest("hex");
+}
+
+function sessionCutoff(): string {
+	return new Date(Date.now() - SESSION_IDLE_TTL_MS).toISOString();
+}
+
 interface UserRow {
 	id: string;
 	username: string;
@@ -105,35 +119,43 @@ export function clearSessionCookie() {
 // server), and SameSite=Lax cookies aren't reliably sent on cross-origin
 // requests, so mobile authenticates via a bearer token instead, stored
 // client-side and sent explicitly. Both are accepted here, either is fine.
-export function tokenFromRequest(req: Request): string | null {
+export function tokenFromRequest(req: Request, allowQueryToken = false): string | null {
 	const auth = req.headers.get("authorization");
 	if (auth?.startsWith("Bearer ")) return auth.slice(7);
 
 	const cookies = parseCookies(req.headers.get("cookie"));
 	if (cookies[SESSION_COOKIE]) return cookies[SESSION_COOKIE];
 
-	// <audio>/<img> elements load their src directly, with no way to attach
-	// an Authorization header, so the audio route also accepts the token as
-	// a query param for those specifically. Not used by normal apiFetch calls.
+	// <audio> elements and EventSource load their URL directly, with no way to
+	// attach an Authorization header, so only the routes that need that (audio,
+	// export/download, events) pass allowQueryToken and accept ?token=.
+	// Everything else ignores it, so a token in a URL can't drive the rest of
+	// the API.
+	if (!allowQueryToken) return null;
 	return new URL(req.url).searchParams.get("token");
 }
 
-export function userFromRequest(req: Request): User | null {
-	const token = tokenFromRequest(req);
+export function userFromRequest(req: Request, allowQueryToken = false): User | null {
+	const token = tokenFromRequest(req, allowQueryToken);
 	if (!token) return null;
+	const tokenHash = hashToken(token);
 
 	const row = db
-		.query<UserRow & { last_seen_at: string | null }, [string]>(
-			`SELECT users.*, sessions.last_seen_at FROM sessions
+		.query<UserRow & { session_created_at: string; last_seen_at: string | null }, [string]>(
+			`SELECT users.*, sessions.created_at AS session_created_at, sessions.last_seen_at FROM sessions
 			 JOIN users ON users.id = sessions.user_id
 			 WHERE sessions.token = ?`
 		)
-		.get(token);
+		.get(tokenHash);
 	if (!row) return null;
 
-	const lastSeenMs = row.last_seen_at ? new Date(row.last_seen_at).getTime() : 0;
+	const lastSeenMs = new Date(row.last_seen_at ?? row.session_created_at).getTime();
+	if (!(Date.now() - lastSeenMs <= SESSION_IDLE_TTL_MS)) {
+		db.run("DELETE FROM sessions WHERE token = ?", [tokenHash]);
+		return null;
+	}
 	if (Date.now() - lastSeenMs > LAST_SEEN_THROTTLE_MS) {
-		db.run("UPDATE sessions SET last_seen_at = ? WHERE token = ?", [new Date().toISOString(), token]);
+		db.run("UPDATE sessions SET last_seen_at = ? WHERE token = ?", [new Date().toISOString(), tokenHash]);
 	}
 
 	return toUser(row);
@@ -166,18 +188,25 @@ export async function register(
 		if (existingEmail) throw new Error("An account with that email already exists");
 	}
 
-	const { count } = db.query<{ count: number }, []>("SELECT COUNT(*) as count FROM users").get()!;
-	const isFirstUser = count === 0;
-
 	const id = crypto.randomUUID();
 	const createdAt = new Date().toISOString();
 	const passwordHash = await Bun.password.hash(password);
 	const hue = Math.round(((accentHue % 360) + 360) % 360);
 
-	db.run(
-		"INSERT INTO users (id, username, email, password_hash, created_at, accent_hue, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		[id, username, email, passwordHash, createdAt, hue, isFirstUser ? 1 : 0]
-	);
+	// "First account becomes admin" is decided inside the same transaction as
+	// the insert (and after the slow password hash above), so two signups
+	// racing on a fresh server can't both see zero users and both get admin.
+	const isFirstUser = db
+		.transaction(() => {
+			const { count } = db.query<{ count: number }, []>("SELECT COUNT(*) as count FROM users").get()!;
+			const first = count === 0;
+			db.run(
+				"INSERT INTO users (id, username, email, password_hash, created_at, accent_hue, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				[id, username, email, passwordHash, createdAt, hue, first ? 1 : 0]
+			);
+			return first;
+		})
+		.immediate();
 
 	return startSession(
 		{
@@ -200,50 +229,74 @@ interface LoginAttemptState {
 	lockedUntil: number | null;
 }
 
-// In-memory only (resets on server restart) and keyed by the attempted
-// identifier, not by IP: this server has no reverse-proxy-aware real-IP
-// plumbing, and locking the *account* rather than the connection is what
-// actually stops repeated guesses against one stolen/guessed username, which
-// is the case that matters for a small self-hosted server like this.
-const loginAttempts = new Map<string, LoginAttemptState>();
+// In-memory only (resets on server restart), keyed by the attempted
+// identifier *and* the client's IP. Keying by identifier alone meant anyone
+// could lock the real owner (e.g. the admin) out of their own account just by
+// failing five logins with their username. Now a lockout only blocks the
+// address the failures came from. Behind a reverse proxy, set TRUST_PROXY=1
+// (see http.ts) so the real client IP is used instead of the proxy's.
+const loginAttempts = new Map<string, LoginAttemptState & { lastFailure: number }>();
+const MAX_TRACKED_LOGIN_KEYS = 10_000;
 
-function checkLoginLockout(identifier: string) {
-	const state = loginAttempts.get(identifier);
+function attemptKey(identifier: string, ip: string) {
+	return `${ip}\u0000${identifier}`;
+}
+
+function pruneLoginAttempts() {
+	const now = Date.now();
+	for (const [key, state] of loginAttempts) {
+		const expired = state.lockedUntil ? now >= state.lockedUntil : now - state.lastFailure > LOGIN_LOCKOUT_MS;
+		if (expired) loginAttempts.delete(key);
+	}
+}
+
+function checkLoginLockout(key: string) {
+	const state = loginAttempts.get(key);
 	if (state?.lockedUntil && Date.now() < state.lockedUntil) {
 		const minutesLeft = Math.ceil((state.lockedUntil - Date.now()) / 60_000);
 		throw new Error(`Too many failed attempts. Try again in ${minutesLeft} minute${minutesLeft === 1 ? "" : "s"}.`);
 	}
+	if (state?.lockedUntil) loginAttempts.delete(key);
 }
 
-function recordLoginFailure(identifier: string) {
-	const state = loginAttempts.get(identifier) ?? { failCount: 0, lockedUntil: null };
+function recordLoginFailure(key: string) {
+	if (loginAttempts.size >= MAX_TRACKED_LOGIN_KEYS) pruneLoginAttempts();
+	const state = loginAttempts.get(key) ?? { failCount: 0, lockedUntil: null, lastFailure: 0 };
 	state.failCount += 1;
+	state.lastFailure = Date.now();
 	if (state.failCount >= MAX_LOGIN_ATTEMPTS) state.lockedUntil = Date.now() + LOGIN_LOCKOUT_MS;
-	loginAttempts.set(identifier, state);
+	loginAttempts.set(key, state);
+}
+
+// Verified against when the username doesn't exist, so a wrong username takes
+// as long as a wrong password and response time doesn't reveal which
+// accounts exist.
+let dummyHash: Promise<string> | null = null;
+function dummyPasswordHash() {
+	dummyHash ??= Bun.password.hash(crypto.randomUUID());
+	return dummyHash;
 }
 
 export async function login(
 	identifier: string,
 	password: string,
-	userAgent: string | null = null
+	userAgent: string | null = null,
+	ip = "unknown"
 ): Promise<{ user: User; token: string }> {
-	checkLoginLockout(identifier);
+	const key = attemptKey(identifier, ip);
+	checkLoginLockout(key);
 
 	const row = db
 		.query<UserRow, [string, string]>("SELECT * FROM users WHERE username = ? OR email = ?")
 		.get(identifier, identifier);
-	if (!row) {
-		recordLoginFailure(identifier);
+
+	const valid = await Bun.password.verify(password, row?.password_hash ?? (await dummyPasswordHash()));
+	if (!row || !valid) {
+		recordLoginFailure(key);
 		throw new Error("Invalid username/email or password");
 	}
 
-	const valid = await Bun.password.verify(password, row.password_hash);
-	if (!valid) {
-		recordLoginFailure(identifier);
-		throw new Error("Invalid username/email or password");
-	}
-
-	loginAttempts.delete(identifier);
+	loginAttempts.delete(key);
 	return startSession(toUser(row), userAgent);
 }
 
@@ -261,7 +314,8 @@ export async function updateAccount(
 		email?: string | null;
 		password?: string;
 		currentPassword?: string;
-	}
+	},
+	currentToken: string | null = null
 ): Promise<User> {
 	const sensitiveChange =
 		updates.username !== undefined || updates.email !== undefined || updates.password !== undefined;
@@ -320,6 +374,9 @@ export async function updateAccount(
 		if (!passwordCheck.valid) throw new Error(passwordCheck.reason);
 		const passwordHash = await Bun.password.hash(updates.password);
 		db.run("UPDATE users SET password_hash = ? WHERE id = ?", [passwordHash, userId]);
+		// A new password logs out every other device (whoever might have had
+		// the old one), but keeps this one signed in.
+		revokeOtherSessions(userId, currentToken);
 	}
 
 	if (updates.accentHue !== undefined) {
@@ -340,7 +397,8 @@ export async function updateAccount(
 // requireAdmin server-side, not a self-service change needing re-auth.
 export async function adminUpdateUser(
 	userId: string,
-	updates: { isAdmin?: boolean; storageLimitMb?: number | null; password?: string }
+	updates: { isAdmin?: boolean; storageLimitMb?: number | null; password?: string },
+	currentToken: string | null = null
 ): Promise<User> {
 	if (updates.isAdmin !== undefined) {
 		db.run("UPDATE users SET is_admin = ? WHERE id = ?", [updates.isAdmin ? 1 : 0, userId]);
@@ -353,6 +411,9 @@ export async function adminUpdateUser(
 		if (!passwordCheck.valid) throw new Error(passwordCheck.reason);
 		const passwordHash = await Bun.password.hash(updates.password);
 		db.run("UPDATE users SET password_hash = ? WHERE id = ?", [passwordHash, userId]);
+		// An admin reset logs that user out everywhere (except the admin's
+		// own current session, should they be resetting themselves).
+		revokeOtherSessions(userId, currentToken);
 	}
 
 	const row = db.query<UserRow, [string]>("SELECT * FROM users WHERE id = ?").get(userId);
@@ -476,14 +537,20 @@ function startSession(user: User, userAgent: string | null = null) {
 	const now = new Date().toISOString();
 	db.run(
 		"INSERT INTO sessions (id, token, user_id, created_at, user_agent, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)",
-		[id, token, user.id, now, userAgent, now]
+		[id, hashToken(token), user.id, now, userAgent, now]
 	);
+	// Cheap housekeeping: drop sessions that have been idle past the expiry.
+	db.run("DELETE FROM sessions WHERE COALESCE(last_seen_at, created_at) < ?", [sessionCutoff()]);
 	return { user, token };
+}
+
+function revokeOtherSessions(userId: string, keepToken: string | null) {
+	db.run("DELETE FROM sessions WHERE user_id = ? AND token != ?", [userId, keepToken ? hashToken(keepToken) : ""]);
 }
 
 export function endSession(req: Request) {
 	const token = tokenFromRequest(req);
-	if (token) db.run("DELETE FROM sessions WHERE token = ?", [token]);
+	if (token) db.run("DELETE FROM sessions WHERE token = ?", [hashToken(token)]);
 }
 
 // Never returns the real `token`, only the client-safe `id`: this list is
@@ -491,10 +558,11 @@ export function endSession(req: Request) {
 // bearer token has no business round-tripping through a JSON response.
 export function listSessions(userId: string, currentToken: string | null): SessionSummary[] {
 	const rows = db
-		.query<SessionRow, [string]>(
-			"SELECT * FROM sessions WHERE user_id = ? ORDER BY COALESCE(last_seen_at, created_at) DESC"
+		.query<SessionRow, [string, string]>(
+			"SELECT * FROM sessions WHERE user_id = ? AND COALESCE(last_seen_at, created_at) >= ? ORDER BY COALESCE(last_seen_at, created_at) DESC"
 		)
-		.all(userId);
+		.all(userId, sessionCutoff());
+	const currentHash = currentToken ? hashToken(currentToken) : null;
 	return rows.map((row) => {
 		const { device, label } = parseUserAgent(row.user_agent);
 		return {
@@ -503,7 +571,7 @@ export function listSessions(userId: string, currentToken: string | null): Sessi
 			lastSeenAt: row.last_seen_at,
 			device,
 			label,
-			current: row.token === currentToken
+			current: row.token === currentHash
 		};
 	});
 }

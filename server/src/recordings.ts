@@ -1,6 +1,6 @@
 import type { Recording, TranscriptStatus } from "@recoral/shared";
 import { mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
-import { convertAudioFile, formatInfo, isAlreadyFormat } from "./audioExport";
+import { audioMimeForExtension, convertAudioFile, formatInfo, isAlreadyFormat, isServableAudioMime, probeDurationSeconds } from "./audioExport";
 import { db } from "./db";
 import { broadcast } from "./realtime";
 import { getSettings } from "./settings";
@@ -36,6 +36,24 @@ export class DuplicateError extends Error {
 }
 
 export class QuotaError extends Error {}
+
+// The upload isn't audio at all (by its name and type), so it's refused
+// outright instead of being kept "as uploaded" (see storeInLibraryFormat).
+export class NotAudioError extends Error {
+	constructor() {
+		super("That file isn't a supported audio file");
+	}
+}
+
+// A recording can't be longer than this, whatever the client (or a crafted
+// file header) claims; it bounds how long the transcription queue will wait
+// on one file (see transcription.ts).
+const MAX_CLIENT_DURATION_SECONDS = 24 * 60 * 60;
+
+function clampDuration(value: number): number {
+	if (!Number.isFinite(value) || value < 0) return 0;
+	return Math.min(value, MAX_CLIENT_DURATION_SECONDS);
+}
 
 // A user's own limit (if set) caps them individually. Otherwise everyone draws
 // from the one shared server-wide pool.
@@ -87,9 +105,10 @@ async function hashBuffer(buffer: ArrayBuffer): Promise<string> {
 }
 
 function extensionFor(mimeType: string, filename: string): string {
-	const fromName = filename.split(".").pop();
-	if (fromName && fromName.length <= 5 && /^[a-z0-9]+$/i.test(fromName)) return fromName;
-	return mimeType.split("/")[1] ?? "bin";
+	const fromName = filename.includes(".") ? filename.split(".").pop() : undefined;
+	if (fromName && fromName.length <= 5 && /^[a-z0-9]+$/i.test(fromName)) return fromName.toLowerCase();
+	const fromMime = mimeType.split(";")[0]?.split("/")[1]?.toLowerCase() ?? "";
+	return /^[a-z0-9]{1,8}$/.test(fromMime) ? fromMime : "bin";
 }
 
 function getRow(userId: string, id: string): RecordingRow | null {
@@ -195,8 +214,13 @@ export function findByHash(userId: string, hash: string): Recording | null {
 // The duplicate check hashes the *uploaded* bytes, not the converted file,
 // so re-uploading the same file is still recognized.
 //
-// If ffmpeg can't read the file it's kept as uploaded rather than rejected:
-// a phone's outbox would otherwise retry a rejected upload forever.
+// If ffmpeg can't read an audio upload it's kept as uploaded rather than
+// rejected: a phone's outbox would otherwise retry a rejected upload forever.
+// That only applies to files that are audio by name or type (everything the
+// phone records is); anything else is refused, and a kept file is always
+// stored (and later served) with an audio MIME type picked here, never the
+// type the client claimed. A client-chosen type like text/html served back
+// from this origin would be stored XSS.
 async function storeInLibraryFormat(
 	userDir: string,
 	id: string,
@@ -207,6 +231,9 @@ async function storeInLibraryFormat(
 	const format = getSettings().storageFormat;
 	const target = formatInfo(format);
 	const finalPath = `${userDir}/${id}.${target.extension}`;
+	const keptMimeType =
+		audioMimeForExtension(uploadExt) ?? (isServableAudioMime(uploadMimeType) ? uploadMimeType.split(";")[0]!.trim().toLowerCase() : null);
+	if (!keptMimeType) throw new NotAudioError();
 	if (isAlreadyFormat(`x.${uploadExt}`, uploadMimeType, format)) {
 		await Bun.write(finalPath, buffer);
 		return { path: finalPath, mimeType: target.mimeType, sizeBytes: buffer.byteLength };
@@ -222,7 +249,7 @@ async function storeInLibraryFormat(
 		rmSync(finalPath, { force: true });
 		const keptPath = `${userDir}/${id}.${uploadExt}`;
 		renameSync(uploadPath, keptPath);
-		return { path: keptPath, mimeType: uploadMimeType, sizeBytes: buffer.byteLength };
+		return { path: keptPath, mimeType: keptMimeType, sizeBytes: buffer.byteLength };
 	}
 }
 
@@ -249,7 +276,13 @@ export async function createRecording(params: {
 	const ext = extensionFor(params.file.type, params.file.name);
 	const userDir = `${RECORDINGS_DIR}/${params.userId}`;
 	mkdirSync(userDir, { recursive: true });
-	const stored = await storeInLibraryFormat(userDir, id, ext, params.file.type || "audio/mpeg", buffer);
+	const stored = await storeInLibraryFormat(userDir, id, ext, params.file.type, buffer);
+
+	// The real duration comes from the stored file, not the client: it sizes
+	// the transcription timeout, so a made-up huge value could otherwise hold
+	// the shared queue for days.
+	const probed = await probeDurationSeconds(stored.path);
+	const durationSeconds = clampDuration(probed ?? params.durationSeconds);
 
 	const createdAt = params.createdAt ?? new Date().toISOString();
 	const transcript = params.transcript ?? null;
@@ -264,7 +297,7 @@ export async function createRecording(params: {
 			params.description ?? "",
 			stored.path,
 			contentHash,
-			params.durationSeconds,
+			durationSeconds,
 			stored.sizeBytes,
 			stored.mimeType,
 			createdAt,
@@ -379,6 +412,8 @@ export function purgeExpiredTrash() {
 
 export function attachTag(userId: string, recordingId: string, tagId: string) {
 	if (!getRow(userId, recordingId)) throw new Error("Recording not found");
+	const tag = db.query<{ id: string }, [string, string]>("SELECT id FROM tags WHERE id = ? AND user_id = ?").get(tagId, userId);
+	if (!tag) throw new Error("Tag not found");
 	db.run("INSERT OR IGNORE INTO recording_tags (recording_id, tag_id) VALUES (?, ?)", [recordingId, tagId]);
 	broadcast(userId, "recordings");
 }

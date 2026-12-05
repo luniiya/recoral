@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older (android:fullBackupContent). Recordings and the
+     phone library are still backed up; the WebView's storage is not, since
+     it holds the server login token (localStorage) and session cookie. After
+     a restore the app asks for the server and a login again. -->
+<full-backup-content>
+    <exclude domain="root" path="app_webview/" />
+</full-backup-content>

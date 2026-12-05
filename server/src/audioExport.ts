@@ -61,6 +61,66 @@ const FORMATS: Record<StorageFormat | Exclude<ExportFormat, "original">, FormatI
 	}
 };
 
+// Every audio type the server will ever store or serve a recording as. User
+// files are only ever served with one of these (see servedAudioMime), never
+// with whatever type the uploading client claimed.
+const AUDIO_MIME_BY_EXTENSION: Record<string, string> = {
+	flac: "audio/flac",
+	wav: "audio/wav",
+	m4a: "audio/mp4",
+	mp4: "audio/mp4",
+	aac: "audio/aac",
+	mp3: "audio/mpeg",
+	ogg: "audio/ogg",
+	oga: "audio/ogg",
+	opus: "audio/ogg",
+	webm: "audio/webm",
+	"3gp": "audio/3gpp",
+	amr: "audio/amr"
+};
+const SERVABLE_AUDIO_MIME_TYPES = new Set([
+	...Object.values(AUDIO_MIME_BY_EXTENSION),
+	"audio/x-flac",
+	"audio/x-wav",
+	"audio/wave",
+	"audio/x-m4a",
+	"audio/mp3",
+	"audio/opus",
+	"audio/x-aac"
+]);
+
+export function audioMimeForExtension(extension: string): string | null {
+	return AUDIO_MIME_BY_EXTENSION[extension.toLowerCase()] ?? null;
+}
+
+export function isServableAudioMime(mimeType: string): boolean {
+	return SERVABLE_AUDIO_MIME_TYPES.has(mimeType.split(";")[0]!.trim().toLowerCase());
+}
+
+// The Content-Type a stored recording is served with. Rows stored before
+// uploads were checked could carry any client-supplied type (even
+// text/html), so anything outside the allowlist goes out as an opaque
+// download instead.
+export function servedAudioMime(mimeType: string): string {
+	return isServableAudioMime(mimeType) ? mimeType.split(";")[0]!.trim().toLowerCase() : "application/octet-stream";
+}
+
+// Real duration of an audio file, or null when ffprobe can't tell.
+export async function probeDurationSeconds(path: string): Promise<number | null> {
+	try {
+		const proc = Bun.spawn(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", path], {
+			stdout: "pipe",
+			stderr: "ignore"
+		});
+		const output = await new Response(proc.stdout).text();
+		await proc.exited;
+		const value = Number(JSON.parse(output).format?.duration);
+		return Number.isFinite(value) && value >= 0 ? value : null;
+	} catch {
+		return null;
+	}
+}
+
 export const STORAGE_FORMATS: StorageFormat[] = ["flac", "wav"];
 export const EXPORT_FORMATS: ExportFormat[] = ["original", "flac", "wav", "m4a", "mp3", "opus"];
 
@@ -115,7 +175,7 @@ export async function exportAudio(path: string, mimeType: string, format: Export
 
 // Extension and MIME type a download in `format` will have.
 export function exportTarget(path: string, mimeType: string, format: ExportFormat): { extension: string; mimeType: string } {
-	if (format === "original") return { extension: extensionOf(path) || "audio", mimeType };
+	if (format === "original") return { extension: extensionOf(path) || "audio", mimeType: servedAudioMime(mimeType) };
 	return FORMATS[format];
 }
 
