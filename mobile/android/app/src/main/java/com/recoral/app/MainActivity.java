@@ -35,6 +35,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SystemColorPlugin.class);
         registerPlugin(PlaybackPlugin.class);
         registerPlugin(LocalDbPlugin.class);
+        registerPlugin(com.recoral.app.downloads.DownloadsPlugin.class);
         super.onCreate(savedInstanceState);
         startupMark("bridge-created", System.currentTimeMillis());
     }

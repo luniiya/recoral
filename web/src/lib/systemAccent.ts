@@ -13,7 +13,7 @@ const SystemColor = registerPlugin<SystemColorPlugin>("SystemColor");
 const STORAGE_KEY = "recoral-use-system-accent";
 // Defaults on: a Material Design app should follow the phone's own palette
 // out of the box, matching most other Material You-aware apps, the user
-// opts *out* via the toggle in Account Settings, not in.
+// opts *out* via the toggle in Settings > Appearance, not in.
 let enabled = state(true);
 let systemHue = state<number | null>(null);
 let initialized = false;

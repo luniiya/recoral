@@ -182,7 +182,7 @@ export default function SettingsPage(
                 .filter(Boolean)
                 .join(" ")}
             >
-              {"Account settings"}
+              {"Settings"}
             </h1>{" "}
           </div>{" "}
           <Presence

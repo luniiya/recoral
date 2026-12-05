@@ -141,7 +141,7 @@ export default function AccountPage(
                           .filter(Boolean)
                           .join(" ")}
                       >
-                        {"Account settings"}
+                        {"Settings"}
                       </span>{" "}
                     </Anchor>{" "}
                     {auth.user.isAdmin ? (

@@ -1,6 +1,6 @@
 import { state, derived } from "$lib/reactivity";
 import type { ExportFormat, Recording } from "@recoral/shared";
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { api } from "./api";
 import { bulkJobStore } from "./bulkJob";
@@ -150,6 +150,26 @@ function audioUrl(id: string) {
     ? api.url(`${path}?token=${encodeURIComponent(api.token)}`)
     : api.url(path);
 }
+// The recording's raw file bytes, for in-app analysis (Voice tab). Local
+// files are read through Filesystem rather than fetch() on their
+// convertFileSrc() URL, which hangs on this WebView for the app's own
+// storage (see audioUrl() above).
+async function audioBytes(id: string): Promise<ArrayBuffer> {
+  const localPath =
+    outboxStore.pending.find((p) => p.localId === id)?.filePath ??
+    outboxStore.localFiles[id];
+  if (localPath && isNativePlatform()) {
+    const { data } = await Filesystem.readFile({ path: localPath });
+    if (data instanceof Blob) return data.arrayBuffer();
+    const chars = atob(data);
+    const bytes = new Uint8Array(chars.length);
+    for (let i = 0; i < chars.length; i++) bytes[i] = chars.charCodeAt(i);
+    return bytes.buffer;
+  }
+  const res = await fetch(audioUrl(id), { credentials: "include" });
+  if (!res.ok) throw new Error(`Couldn't load audio (${res.status})`);
+  return res.arrayBuffer();
+}
 // Download/share go through the server's /export route, which converts to
 // whichever format the user picked in ExportFormatDialog ("original" = the
 // stored file as-is), named after the recording's display title via
@@ -216,6 +236,35 @@ function localFilePath(id: string): string | null {
   const pendingItem = outboxStore.pending.find((p) => p.localId === id);
   if (pendingItem) return pendingItem.filePath;
   return outboxStore.localFiles[id] ?? null;
+}
+// Mobile only: "Download" puts a real file in the phone's Downloads folder
+// (DownloadsPlugin.java copies it there; it also shows the "Saved" toast).
+// `format` null = the recording's own local file as-is (not uploaded yet,
+// so there's no server copy to convert).
+const Downloads = registerPlugin<{
+  save(options: { path: string; name: string; mime: string }): Promise<{ name: string }>;
+}>("Downloads");
+const MIME_FOR_EXTENSION: Record<string, string> = {
+  m4a: "audio/mp4", mp3: "audio/mpeg", opus: "audio/ogg", ogg: "audio/ogg",
+  flac: "audio/flac", wav: "audio/wav", webm: "audio/webm", aac: "audio/aac",
+};
+async function saveToDownloads(id: string, name: string, format: ExportFormat | null): Promise<string> {
+  const exported = format !== null;
+  const path = exported ? await exportForShare(id, name, format) : localFilePath(id);
+  if (!path) throw new Error("No local file to save");
+  const extension = path.split(".").pop()?.toLowerCase() ?? "audio";
+  const safeName = `${name.replace(/[\\/:*?"<>|]/g, "_")}.${extension}`;
+  try {
+    const { name: saved } = await Downloads.save({
+      path,
+      name: safeName,
+      mime: MIME_FOR_EXTENSION[extension] ?? "application/octet-stream",
+    });
+    return saved;
+  } finally {
+    // The export was only a temporary copy in the cache.
+    if (exported) void Filesystem.deleteFile({ path }).catch(() => {});
+  }
 }
 // Mobile only: fetches the audio from the server once and writes it to the
 // app's own internal storage, so it plays back with no network afterwards
@@ -919,6 +968,8 @@ export const recordingsStore = {
     return loaded.value;
   },
   audioUrl,
+  audioBytes,
+  saveToDownloads,
   exportUrl,
   exportForShare,
   downloadForOffline,

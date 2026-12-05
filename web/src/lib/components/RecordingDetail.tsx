@@ -18,6 +18,7 @@ import ConfirmDialog from "./ConfirmDialog";
 import Dialog from "./Dialog";
 import { onboarding } from "$lib/onboarding";
 import ExportFormatDialog from "./ExportFormatDialog";
+import Toggle from "./Toggle";
 import FadeScroll from "./FadeScroll";
 import TagChip from "./TagChip";
 import TagChips from "./TagChips";
@@ -35,6 +36,8 @@ import {
 } from "$lib/tagPath";
 import { useEscapeToClose } from "$lib/vimEscapeToClose";
 import StatusBarSpacer from "./StatusBarSpacer";
+import VoiceGraph from "./VoiceGraph";
+import { voicePreference } from "$lib/voicePreference";
 interface Props {
   recording: DisplayRecording;
   onclose: () => void;
@@ -76,7 +79,12 @@ export default function RecordingDetail(
     let visibleTags = derived(() =>
       computeVisibleTags(recording.value.tagIds, tagsStore.list),
     );
-    let activeTab = state<"audio" | "transcription">("audio");
+    let activeTab = state<"audio" | "transcription" | "voice">("audio");
+    // Turning Voice analysis off in settings while on the tab falls back to Audio.
+    reactiveEffect(() => {
+      if (activeTab.value === "voice" && !voicePreference.enabled)
+        activeTab.value = "audio";
+    });
     let tagPickerOpen = state(false);
     let pendingRemoveTag = state<Tag | null>(null);
     let pendingTrash = state(false);
@@ -105,6 +113,7 @@ export default function RecordingDetail(
     let retrying = state(false);
     let downloading = state(false);
     let sharing = state(false);
+    let saving = state(false);
     // Which action the "save as" format picker was opened for, if any.
     let exportPicker = state<"download" | "share" | null>(null);
     let copied = state(false);
@@ -156,32 +165,55 @@ export default function RecordingDetail(
       );
       return () => clearInterval(interval);
     });
+    // Phone only: "Keep on this phone" (in the Download picker) caches the
+    // file in the app's own storage so it plays with no network; turning it
+    // off removes that copy (it streams from the server after that).
+    function setKeepOnPhone(keep: boolean) {
+      if (downloading.value || isLocal.value) return;
+      if (!keep) {
+        void recordingsStore.removeLocalCopies([recording.value.id]);
+        return;
+      }
+      downloading.value = true;
+      recordingsStore
+        .downloadForOffline(recording.value.id)
+        .catch((err) =>
+          console.error("[RecordingDetail] Failed to keep on this phone:", err),
+        )
+        .finally(() => (downloading.value = false));
+    }
     function downloadRecording() {
-      if (isNativePlatform()) {
-        // "Download" on the phone means "make it play offline", not a
-        // browser Save As, caches the actual file in the app's own storage.
-        // Tapping it again on a backed-up recording removes the phone copy
-        // (it streams from the server after that).
-        if (downloading.value || isLocal.value) return;
-        if (hasLocalFile.value) {
-          void recordingsStore.removeLocalCopies([recording.value.id]);
-          return;
-        }
-        downloading.value = true;
-        recordingsStore
-          .downloadForOffline(recording.value.id)
-          .catch((err) =>
-            console.error(
-              "[RecordingDetail] Failed to download for offline use:",
-              err,
-            ),
-          )
-          .finally(() => (downloading.value = false));
+      if (saving.value) return;
+      // Not uploaded yet: no server copy to convert, save the phone's own
+      // file as-is (same as Share does).
+      if (isNativePlatform() && isLocal.value) {
+        void saveOnPhone(null);
         return;
       }
       exportPicker.value = "download";
     }
+    // Phone: a real file in the Downloads folder (the native side shows a
+    // "Saved to Downloads" toast).
+    async function saveOnPhone(format: ExportFormat | null) {
+      if (saving.value) return;
+      saving.value = true;
+      try {
+        await recordingsStore.saveToDownloads(
+          recording.value.id,
+          recordingDisplayTitle(recording.value),
+          format,
+        );
+      } catch (err) {
+        console.error("[RecordingDetail] Failed to save to Downloads:", err);
+      } finally {
+        saving.value = false;
+      }
+    }
     function startDownload(format: ExportFormat) {
+      if (isNativePlatform()) {
+        void saveOnPhone(format);
+        return;
+      }
       // No `download` attribute: the server's Content-Disposition already
       // names it "<title>.<ext>", and the attribute would override that
       // with an extensionless name.
@@ -353,30 +385,20 @@ export default function RecordingDetail(
                 <button
                   aria-label={
                     isNativePlatform()
-                      ? isLocal.value
-                        ? "Only on this phone"
-                        : hasLocalFile.value
-                          ? "On this phone, tap to remove the phone copy"
-                          : "Download for offline use"
+                      ? "Download"
                       : "Download"
                   }
                   title={
                     isNativePlatform()
-                      ? isLocal.value
-                        ? "Only on this phone"
-                        : hasLocalFile.value
-                          ? "On this phone, tap to remove the phone copy"
-                          : "Download for offline use"
+                      ? "Download"
                       : "Download (Shift+D)"
                   }
-                  disabled={
-                    isNativePlatform() && (isLocal.value || downloading.value)
-                  }
+                  disabled={saving.value}
                   className={[
                     "flex size-8 items-center justify-center rounded-full transition hover:bg-gray-100 dark:hover:bg-white/5\n\t\t\t\t\t" +
                       textValue(
-                        isNativePlatform() && hasLocalFile.value
-                          ? "text-accent-500"
+                        saving.value
+                          ? "animate-pulse text-accent-500"
                           : "text-gray-400 hover:text-accent-600",
                       ),
                   ]
@@ -678,6 +700,30 @@ export default function RecordingDetail(
                     else startDownload(format);
                   }}
                   onclose={() => (exportPicker.value = null)}
+                  footer={
+                    isNativePlatform() &&
+                    exportPicker.value === "download" &&
+                    !isLocal.value
+                      ? () => (
+                          <div className="flex items-center justify-between gap-4 px-3">
+                            <div>
+                              <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
+                                {"Keep on this phone"}
+                              </p>
+                              <p className="text-xs text-gray-500 dark:text-gray-400">
+                                {downloading.value
+                                  ? "Downloading…"
+                                  : "Plays without internet, stays inside the app"}
+                              </p>
+                            </div>
+                            <Toggle
+                              checked={hasLocalFile.value || downloading.value}
+                              onchange={(checked) => setKeepOnPhone(checked)}
+                            />
+                          </div>
+                        )
+                      : undefined
+                  }
                 />
               ) : null}{" "}
               {transcribeChooser.value ? (
@@ -766,6 +812,7 @@ export default function RecordingDetail(
               ) : null}{" "}
             </div>{" "}
             <div
+              data-voice-card
               className={[
                 "mx-5 my-4 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-accent-50 dark:bg-accent-500/10",
               ]
@@ -796,6 +843,15 @@ export default function RecordingDetail(
                       />{" "}
                     </div>{" "}
                   </>
+                ) : activeTab.value === "voice" ? (
+                  <div className="flex h-full w-full">
+                    <VoiceGraph
+                      recordingId={recording.value.id}
+                      currentTime={playbackTime.value}
+                      playing={playbackPlaying.value}
+                      audioEl={playbackEl.value}
+                    />
+                  </div>
                 ) : phoneJob.value ? (
                   <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-gray-400">
                     <p>
@@ -1151,7 +1207,7 @@ export default function RecordingDetail(
                   {" "}
                   <button
                     className={[
-                      "rounded-full px-4 py-1.5 text-sm font-medium transition\n\t\t\t\t\t\t" +
+                      "rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4\n\t\t\t\t\t\t" +
                         textValue(
                           activeTab.value === "audio"
                             ? "bg-accent-500 text-white"
@@ -1166,7 +1222,7 @@ export default function RecordingDetail(
                   </button>{" "}
                   <button
                     className={[
-                      "rounded-full px-4 py-1.5 text-sm font-medium transition\n\t\t\t\t\t\t" +
+                      "rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4\n\t\t\t\t\t\t" +
                         textValue(
                           activeTab.value === "transcription"
                             ? "bg-accent-500 text-white"
@@ -1181,6 +1237,19 @@ export default function RecordingDetail(
                   >
                     {" Transcription "}
                   </button>{" "}
+                  {voicePreference.enabled ? (
+                    <button
+                      className={
+                        "rounded-full px-3 py-1.5 text-sm font-medium transition @md:px-4 " +
+                        (activeTab.value === "voice"
+                          ? "bg-accent-500 text-white"
+                          : "text-gray-600 hover:text-gray-900 dark:text-gray-300 dark:hover:text-white")
+                      }
+                      onClick={eventHandler(() => (activeTab.value = "voice"))}
+                    >
+                      {"Voice"}
+                    </button>
+                  ) : null}
                 </div>{" "}
                 <div
                   className={["flex flex-1 items-center justify-end"]

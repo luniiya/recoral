@@ -55,6 +55,17 @@ export default function SettingsNav(
         ],
       },
       {
+        href: "/settings/features",
+        label: "Features",
+        icon: [
+          {
+            type: "path",
+            d: "M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9Z",
+          },
+          { type: "path", d: "M18 15.5v4M16 17.5h4" },
+        ],
+      },
+      {
         href: "/settings/import",
         label: "Import",
         icon: [
@@ -74,7 +85,7 @@ export default function SettingsNav(
     // Offline mode: sessions, Takeout import and export all live on a server.
     const visibleItems = () =>
       onboarding.isOffline
-        ? items.filter((i) => i.href === "/settings" || i.href === "/settings/appearance")
+        ? items.filter((i) => i.href === "/settings" || i.href === "/settings/appearance" || i.href === "/settings/features")
         : items;
     function isActive(href: string) {
       return page.url.pathname === href;

@@ -122,7 +122,7 @@ export default function AvatarMenu(
                               }
                             ></path>{" "}
                           </svg>
-                          {" Account settings "}
+                          {" Settings "}
                         </button>{" "}
                         {auth.user.isAdmin ? (
                           <>

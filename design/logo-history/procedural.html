@@ -51,8 +51,10 @@
     <input id="margin" type="range" min="0.01" max="0.06" step="0.0025" value="0.028">
     <label>Max blob size <span id="blobV"></span></label>
     <input id="blob" type="range" min="0.05" max="0.2" step="0.005" value="0.12">
+    <label>Max blobs <span id="blobsV"></span></label>
+    <input id="blobs" type="range" min="0" max="20" step="1" value="8">
     <label>Max dots <span id="dotsV"></span></label>
-    <input id="dots" type="range" min="0" max="20" step="1" value="8">
+    <input id="dots" type="range" min="0" max="20" step="1" value="5">
     <label>Overlap chance <span id="overlapV"></span></label>
     <input id="overlap" type="range" min="0" max="0.5" step="0.01" value="0.08">
     <label>Button size <span id="ringV"></span></label>
@@ -142,37 +144,42 @@ function generate(opt) {
     };
     // Is a circle of radius r at (x,y) allowed? Own branches only block if
     // they aren't this branch's ancestors (so forks can join smoothly).
-    const ok = (x, y, r, ancestors, isRoot) => {
+    const ok = (x, y, r, ancestors, isRoot, fork) => {
       const d = Math.hypot(x, y);
       if (d + r > outer) return false;
       if (!isRoot && d - r < inner + 0.005) return false;
       if (!angOk(x, y)) return false;
       if (fieldAt(x, y) - r < margin) return false;
-      for (const c of caps) if (!ancestors.has(c) && segDist(x, y, c) - r < margin * 0.7) return false;
+      for (const c of caps) {
+        if (ancestors.has(c)) continue;
+        // Sibling branches start at the same fork: ignore each other there.
+        if (fork && segDist(fork.x, fork.y, c) < fork.rad) continue;
+        if (segDist(x, y, c) - r < margin * 0.7) return false;
+      }
       return true;
     };
-    function grow(x, y, dir, r, depth, ancestors, isRoot) {
-      const len = r * rand(2.0, 3.4) * (isRoot ? 1.3 : 1);
+    function grow(x, y, dir, r, depth, ancestors, isRoot, fork) {
+      const len = isRoot ? r * rand(1.0, 1.6) : r * rand(2.4, 3.6);
       const step = r * 0.35;
       let px = x, py = y, travelled = 0, last = null;
       const mine = new Set(ancestors);
       while (travelled < len) {
         const radial = Math.atan2(py, px);
         let dd = radial - dir; dd = Math.atan2(Math.sin(dd), Math.cos(dd));
-        dir += dd * 0.06 + rand(-0.07, 0.07); // curl, with a pull outward
+        dir += dd * 0.035 + rand(-0.07, 0.07); // curl, with a pull outward
         const nx = px + Math.cos(dir) * step, ny = py + Math.sin(dir) * step;
-        if (!ok(nx, ny, r, mine, isRoot && travelled < r * 1.5)) break;
+        if (!ok(nx, ny, r, mine, isRoot && travelled < r * 1.5, fork)) break;
         const c = { ax: px, ay: py, bx: nx, by: ny, r };
         caps.push(c); mine.add(c); last = c;
         px = nx; py = ny; travelled += step;
       }
-      if (!last || depth >= opt.branch || r < 0.022) return;
+      if (!last || depth >= opt.branch || r < 0.02) return;
       const kids = R() < 0.3 ? 3 : 2;
-      const spread = rand(0.45, 0.75);
+      const spread = rand(0.6, 0.95);
       for (let i = 0; i < kids; i++) {
         const t = kids === 2 ? (i ? 1 : -1) : i - 1;
-        const kr = r * (kids === 3 && t === 0 ? 0.8 : rand(0.68, 0.8));
-        grow(px, py, dir + t * spread + rand(-0.15, 0.15), kr, depth + 1, mine, false);
+        const kr = r * (kids === 3 && t === 0 ? 0.85 : rand(0.76, 0.88));
+        grow(px, py, dir + t * spread + rand(-0.15, 0.15), kr, depth + 1, mine, false, { x: px, y: py, rad: r * 2.2 });
       }
     }
     // The trunk starts right at the button (touching the inner circle).
@@ -190,12 +197,12 @@ function generate(opt) {
     }
     return { x: cx(bi % G), y: cx(Math.floor(bi / G)), v: bv };
   };
-  for (let guard = 0; guard < 40; guard++) {
+  for (let guard = 0; guard < opt.blobs; guard++) {
     const b = best();
-    if (b.v < 0.035) break;
-    const w = Math.min(b.v, opt.blob) * rand(0.8, 0.95);
+    if (b.v < 0.05) break;
+    const w = Math.min(b.v, opt.blob) * rand(0.88, 0.97);
     const caps = [];
-    const sideLen = [rand(0, 3.2) * w, rand(0, 3.2) * w];
+    const sideLen = [rand(0.8, 3.5) * w, rand(0.8, 3.5) * w];
     for (const sign of [1, -1]) {
       let px = b.x, py = b.y, wob = rand(-0.4, 0.4);
       for (let t = 0; t < sideLen[sign > 0 ? 0 : 1]; t += w * 0.35) {
@@ -309,7 +316,7 @@ function small(source, px) {
 }
 
 // ---------------------------------------------------------------- UI
-const ids = ["corals", "branch", "thick", "margin", "blob", "dots", "overlap", "ring", "gap"];
+const ids = ["blobs", "corals", "branch", "thick", "margin", "blob", "dots", "overlap", "ring", "gap"];
 const pct = new Set(["thick", "margin", "blob", "ring", "gap", "overlap"]);
 function opts(s = seed) {
   const o = { seed: s };

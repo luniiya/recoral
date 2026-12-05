@@ -43,53 +43,40 @@ export default function Waveform(
     const BASE_GAP = 2;
     const MIN_ZOOM = 0.5;
     const MAX_ZOOM = 4;
-    let peaks = state<number[]>([]);
+    let peaks = state<Float32Array>(new Float32Array(0));
     let loading = state(true);
     let viewportWidth = state(0);
     let zoom = state(1.6);
     async function loadWaveform(url: string) {
       loading.value = true;
-      peaks.value = [];
+      peaks.value = new Float32Array(0);
       try {
         const res = await fetch(url, { credentials: "include" });
         const arrayBuffer = await res.arrayBuffer();
-        const AudioContextCtor =
-          window.AudioContext ??
-          (
-            window as unknown as {
-              webkitAudioContext: typeof AudioContext;
-            }
-          ).webkitAudioContext;
-        const audioCtx = new AudioContextCtor();
-        const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+        // Offline at 8 kHz: a waveform needs no more, it's ~6x less memory
+        // than the realtime context's 48 kHz, and it never touches the
+        // audio device.
+        const ctx = new OfflineAudioContext(1, 1, 8000);
+        const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
         const channelData = audioBuffer.getChannelData(0);
-        const samplesPerBar = Math.max(
-          1,
-          Math.floor(BAR_DURATION * audioBuffer.sampleRate),
-        );
-        const barCount = Math.max(
-          1,
-          Math.ceil(channelData.length / samplesPerBar),
-        );
-        const raw: number[] = [];
+        const samplesPerBar = Math.max(1, Math.floor(BAR_DURATION * audioBuffer.sampleRate));
+        const barCount = Math.max(1, Math.ceil(channelData.length / samplesPerBar));
+        const raw = new Float32Array(barCount);
+        let max = 0.0001;
         for (let i = 0; i < barCount; i++) {
-          const start = i * samplesPerBar;
+          const end = Math.min(channelData.length, (i + 1) * samplesPerBar);
           let peak = 0;
-          for (
-            let j = start;
-            j < start + samplesPerBar && j < channelData.length;
-            j++
-          ) {
+          for (let j = i * samplesPerBar; j < end; j++) {
             const abs = Math.abs(channelData[j]);
             if (abs > peak) peak = abs;
           }
-          raw.push(peak);
+          raw[i] = peak;
+          if (peak > max) max = peak;
         }
-        const max = Math.max(...raw, 0.0001);
-        peaks.value = raw.map((p) => p / max);
-        await audioCtx.close();
+        for (let i = 0; i < barCount; i++) raw[i] /= max;
+        peaks.value = raw;
       } catch {
-        peaks.value = [];
+        peaks.value = new Float32Array(0);
       } finally {
         loading.value = false;
       }
@@ -128,6 +115,49 @@ export default function Waveform(
     let offsetPx = derived(
       () => playheadPx.value - (smoothTime.value / BAR_DURATION) * pitch.value,
     );
+    // Drawn on a canvas, only the bars on screen: the old one-element-
+    // per-bar version re-rendered thousands of elements every animation
+    // frame while playing, which lagged on long recordings.
+    let canvas = state<HTMLCanvasElement | null>(null);
+    reactiveEffect(() => {
+      const el = canvas.value;
+      const data = peaks.value;
+      const width = viewportWidth.value;
+      const offset = offsetPx.value;
+      const bw = barWidth.value, step = pitch.value, head = playheadPx.value;
+      if (!el || !width || data.length === 0) return;
+      const height = el.clientHeight;
+      const dpr = window.devicePixelRatio || 1;
+      if (el.width !== Math.round(width * dpr)) el.width = Math.round(width * dpr);
+      if (el.height !== Math.round(height * dpr)) el.height = Math.round(height * dpr);
+      const ctx = el.getContext("2d");
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      const css = getComputedStyle(el);
+      const dark = document.documentElement.classList.contains("dark");
+      const played = css.getPropertyValue("--accent-500").trim() || "#e2664a";
+      const upcoming = dark ? "#4b5563" : "#d1d5db"; // gray-600 / gray-300
+      const first = Math.max(0, Math.floor(-offset / step));
+      const last = Math.min(data.length - 1, Math.ceil((width - offset) / step));
+      const r = bw / 2;
+      for (const [color, clipFrom, clipTo] of [[played, 0, head], [upcoming, head, width]] as const) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(clipFrom, 0, clipTo - clipFrom, height);
+        ctx.clip();
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        for (let i = first; i <= last; i++) {
+          const x = offset + i * step;
+          if (x + bw < clipFrom || x > clipTo) continue;
+          const h = Math.max(height * 0.04, data[i] * height);
+          ctx.roundRect(x, (height - h) / 2, bw, h, r);
+        }
+        ctx.fill();
+        ctx.restore();
+      }
+    });
     function zoomIn() {
       zoom.value = Math.min(MAX_ZOOM, zoom.value * 1.25);
     }
@@ -137,48 +167,6 @@ export default function Waveform(
     return {
       render: () =>
         (() => {
-          const barsRow = (colorClass: string) => (
-            <>
-              {" "}
-              <div
-                className={["flex h-full items-center"]
-                  .filter(Boolean)
-                  .join(" ")}
-                style={
-                  {
-                    gap: textValue(gap.value) + "px",
-                    transform:
-                      "translateX(" + textValue(offsetPx.value) + "px)",
-                  } as React.CSSProperties
-                }
-              >
-                {" "}
-                {peaks.value.map((amplitude, i) => (
-                  <React.Fragment key={i}>
-                    {
-                      <>
-                        {" "}
-                        <span
-                          className={[
-                            "shrink-0 rounded-full " + textValue(colorClass),
-                          ]
-                            .filter(Boolean)
-                            .join(" ")}
-                          style={
-                            {
-                              width: textValue(barWidth.value) + "px",
-                              height:
-                                textValue(Math.max(4, amplitude * 100)) + "%",
-                            } as React.CSSProperties
-                          }
-                        ></span>{" "}
-                      </>
-                    }
-                  </React.Fragment>
-                ))}{" "}
-              </div>{" "}
-            </>
-          );
           return (
             <>
               {" "}
@@ -256,33 +244,12 @@ export default function Waveform(
                       ) : (
                         <>
                           {" "}
-                          {/*  Everything behind the playhead is masked to a fixed-width accent
-                                             overlay instead of coloring bars by data index, so the played/
-                                             unplayed boundary always lines up exactly with the playhead, even
-                                             mid-transition.  */}{" "}
-                          <div
-                            className={["absolute inset-0 top-0"]
-                              .filter(Boolean)
-                              .join(" ")}
-                          >
-                            {" "}
-                            {barsRow("bg-gray-300 dark:bg-gray-600")}{" "}
-                          </div>{" "}
-                          <div
-                            className={[
-                              "absolute inset-y-0 left-0 overflow-hidden",
-                            ]
-                              .filter(Boolean)
-                              .join(" ")}
-                            style={
-                              {
-                                width: textValue(playheadPx.value) + "px",
-                              } as React.CSSProperties
-                            }
-                          >
-                            {" "}
-                            {barsRow("bg-accent-500")}{" "}
-                          </div>{" "}
+                          <canvas
+                            className="absolute inset-0 h-full w-full"
+                            ref={__scope.ref(4289, (node: HTMLCanvasElement | null) => {
+                              canvas.value = node;
+                            })}
+                          />
                           <div
                             className={[
                               "pointer-events-none absolute inset-y-0 w-px bg-gray-400 dark:bg-white/30",

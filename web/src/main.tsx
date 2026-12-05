@@ -22,6 +22,7 @@ import AdminUsersPage from "./routes/(app)/(bare)/admin/users/Page";
 import SettingsLayout from "./routes/(app)/(bare)/settings/Layout";
 import SettingsPage from "./routes/(app)/(bare)/settings/Page";
 import AppearancePage from "./routes/(app)/(bare)/settings/appearance/Page";
+import FeaturesPage from "./routes/(app)/(bare)/settings/features/Page";
 import ExportPage from "./routes/(app)/(bare)/settings/export/Page";
 import ImportPage from "./routes/(app)/(bare)/settings/import/Page";
 import ConfettiTestPage from "./routes/(app)/(bare)/settings/import/confetti-test/Page";
@@ -78,6 +79,7 @@ function Application() {
             <Route element={<SettingsLayout children={() => <Outlet />} />}>
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/settings/appearance" element={<AppearancePage />} />
+              <Route path="/settings/features" element={<FeaturesPage />} />
               <Route path="/settings/export" element={<ExportPage />} />
               <Route path="/settings/import" element={<ImportPage />} />
               <Route
