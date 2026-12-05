@@ -13,11 +13,13 @@ import { auth } from "$lib/auth";
 import { readLocalCache, writeLocalCache } from "$lib/localCache";
 import { isNativePlatform } from "$lib/platform";
 import { vimZone } from "$lib/vimZone";
+import { isNewer } from "$lib/about";
 interface CachedStatus {
   serverOnline: boolean;
   version: string;
   usedBytes: number;
   limitMb: number | null;
+  latest?: { version: string; url: string } | null;
 }
 export type ServerStatusHandle = {};
 export default function ServerStatus(
@@ -32,6 +34,15 @@ export default function ServerStatus(
     let serverOnline = state<boolean | null>(cached?.serverOnline ?? null);
     let usedBytes = state(cached?.usedBytes ?? 0);
     let limitMb = state<number | null>(cached?.limitMb ?? null);
+    // Newest GitHub release, as the server last saw it (server/src/updates.ts).
+    let latest = state<{ version: string; url: string } | null>(cached?.latest ?? null);
+    // The phone app is what the user updates on Android; on the web it's
+    // the server (a docker pull).
+    let update = derived(() => {
+      const l = latest.value;
+      const current = isNativePlatform() ? APP_VERSION : version.value;
+      return l && current && isNewer(l.version, current) ? l : null;
+    });
     let usedGb = derived(() => usedBytes.value / 1024 ** 3);
     let limitGb = derived(() =>
       limitMb.value !== null ? limitMb.value / 1024 : null,
@@ -47,6 +58,7 @@ export default function ServerStatus(
         version: version.value,
         usedBytes: usedBytes.value,
         limitMb: limitMb.value,
+        latest: latest.value,
       });
     }
     onMount(async () => {
@@ -59,7 +71,11 @@ export default function ServerStatus(
           signal: AbortSignal.timeout(8000),
         });
         serverOnline.value = res.ok;
-        if (res.ok) version.value = (await res.json()).version;
+        if (res.ok) {
+          const health = await res.json();
+          version.value = health.version;
+          latest.value = health.latest ?? null;
+        }
       } catch {
         serverOnline.value = false;
       }
@@ -215,6 +231,17 @@ export default function ServerStatus(
               className={["flex items-center gap-2"].filter(Boolean).join(" ")}
             >
               {" "}
+              {update.value ? (
+                <a
+                  href={update.value.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`recoral v${update.value.version} is out`}
+                  className="animate-pop-in rounded-full bg-accent-500/15 px-2 py-0.5 text-[10px] font-semibold text-accent-700 transition hover:bg-accent-500/25 dark:text-accent-300"
+                >
+                  {"Update available"}
+                </a>
+              ) : null}{" "}
               {version.value ? (
                 <>
                   <span>

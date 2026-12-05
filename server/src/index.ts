@@ -1,3 +1,4 @@
+import { latestRelease, startUpdateChecks } from "./updates";
 import { APP_VERSION, isValidUsername, type ExportFormat, type StorageFormat, type TranscriptionModel } from "@recoral/shared";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -241,6 +242,8 @@ function withCors(routes: Record<string, RouteValue>): Record<string, RouteValue
 	return wrapped;
 }
 
+startUpdateChecks();
+
 const server = Bun.serve({
 	port: Number(process.env.PORT) || 7245,
 	// Bun's default is 128MiB, which a real Google Takeout export (hundreds
@@ -259,7 +262,7 @@ const server = Bun.serve({
 	// browser. 255 is the max Bun allows (stored as a single byte internally).
 	idleTimeout: 255,
 	routes: withCors({
-		"/api/health": () => Response.json({ status: "ok", version: APP_VERSION }),
+		"/api/health": () => Response.json({ status: "ok", version: APP_VERSION, latest: latestRelease() }),
 
 		"/api/auth/register": {
 			POST: async (req) => {
