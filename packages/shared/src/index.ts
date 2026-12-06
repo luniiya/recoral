@@ -72,6 +72,91 @@ export interface Recording {
 	archivedAt: string | null;
 	trashedAt: string | null;
 	tagIds: string[];
+	/** Bumps every time the audio file itself changes (an edit is saved or
+	 * reverted), so players and caches know to fetch it again. */
+	audioVersion?: number;
+	/** The edits applied to this recording, or null if it's untouched. */
+	edits?: RecordingEdits | null;
+	/** Length of the untouched original, when the recording has edits. */
+	originalDurationSeconds?: number | null;
+}
+
+// ---- Recording editing ------------------------------------------------------
+// Edits are a recipe applied to the untouched original (which the server
+// keeps), never to the previous edit, so they can always be changed or
+// reverted without losing anything.
+
+export type NoiseReduction = "off" | "light" | "medium" | "strong";
+export const NOISE_REDUCTION_LEVELS: NoiseReduction[] = ["off", "light", "medium", "strong"];
+
+export interface RecordingEdits {
+	/** Parts removed, as [start, end] seconds on the original's timeline. */
+	cuts: [number, number][];
+	/** Even out the volume (EBU R128 loudness normalization). */
+	normalize: boolean;
+	/** Extra volume change in dB, applied after normalizing. */
+	gainDb: number;
+	noise: NoiseReduction;
+}
+
+export const GAIN_DB_LIMIT = 12;
+export const MAX_CUTS = 200;
+/** Cuts shorter than this are dropped (a stray click, not an edit). */
+export const MIN_CUT_SECONDS = 0.05;
+/** What's left after cutting can't be shorter than this. */
+export const MIN_KEPT_SECONDS = 0.5;
+
+export const NO_EDITS: RecordingEdits = { cuts: [], normalize: false, gainDb: 0, noise: "off" };
+
+/** Sorts, clamps and merges cuts so they're non-overlapping and inside the
+ * recording. */
+export function tidyCuts(cuts: [number, number][], duration: number): [number, number][] {
+	const clean = cuts
+		.map(([a, b]) => [Math.max(0, Math.min(a, b)), Math.min(duration, Math.max(a, b))] as [number, number])
+		.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b - a >= MIN_CUT_SECONDS)
+		.sort((x, y) => x[0] - y[0]);
+	const out: [number, number][] = [];
+	for (const c of clean) {
+		const last = out[out.length - 1];
+		if (last && c[0] <= last[1] + 0.001) last[1] = Math.max(last[1], c[1]);
+		else out.push([c[0], c[1]]);
+	}
+	return out;
+}
+
+/** The parts that stay, as [start, end] seconds on the original's timeline. */
+export function keptSegments(cuts: [number, number][], duration: number): [number, number][] {
+	const kept: [number, number][] = [];
+	let at = 0;
+	for (const [a, b] of tidyCuts(cuts, duration)) {
+		if (a > at) kept.push([at, a]);
+		at = b;
+	}
+	if (duration > at) kept.push([at, duration]);
+	return kept;
+}
+
+/** Validates edits from a client. Returns null when they change nothing (the
+ * same as reverting to the original); throws a readable error when invalid. */
+export function cleanEdits(raw: unknown, duration: number): RecordingEdits | null {
+	if (raw === null || raw === undefined) return null;
+	if (typeof raw !== "object") throw new Error("Invalid edits");
+	const r = raw as Partial<RecordingEdits>;
+	const cutsIn = Array.isArray(r.cuts) ? r.cuts : [];
+	if (cutsIn.length > MAX_CUTS) throw new Error(`At most ${MAX_CUTS} cuts`);
+	const cuts = tidyCuts(
+		cutsIn.filter((c): c is [number, number] => Array.isArray(c) && c.length === 2 && c.every((v) => typeof v === "number")),
+		duration
+	);
+	const kept = keptSegments(cuts, duration).reduce((sum, [a, b]) => sum + (b - a), 0);
+	if (kept < MIN_KEPT_SECONDS) throw new Error("That would cut the whole recording");
+	const gainDb = typeof r.gainDb === "number" && Number.isFinite(r.gainDb)
+		? Math.round(Math.max(-GAIN_DB_LIMIT, Math.min(GAIN_DB_LIMIT, r.gainDb)) * 10) / 10
+		: 0;
+	const noise = NOISE_REDUCTION_LEVELS.includes(r.noise as NoiseReduction) ? (r.noise as NoiseReduction) : "off";
+	const edits: RecordingEdits = { cuts, normalize: r.normalize === true, gainDb, noise };
+	const changes = cuts.length > 0 || edits.normalize || gainDb !== 0 || noise !== "off";
+	return changes ? edits : null;
 }
 
 export interface User {

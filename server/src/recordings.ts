@@ -1,6 +1,6 @@
-import type { Recording, TranscriptStatus } from "@recoral/shared";
+import { cleanEdits, type Recording, type RecordingEdits, type TranscriptStatus } from "@recoral/shared";
 import { mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
-import { audioMimeForExtension, convertAudioFile, formatInfo, isAlreadyFormat, isServableAudioMime, probeDurationSeconds } from "./audioExport";
+import { audioMimeForExtension, convertAudioFile, formatInfo, isAlreadyFormat, isServableAudioMime, probeDurationSeconds, renderEdits, renderEffectsPreview } from "./audioExport";
 import { db } from "./db";
 import { broadcast } from "./realtime";
 import { getSettings } from "./settings";
@@ -25,6 +25,12 @@ interface RecordingRow {
 	created_at: string;
 	transcript: string | null;
 	transcript_status: string;
+	original_path: string | null;
+	original_mime_type: string | null;
+	original_duration_seconds: number | null;
+	original_size_bytes: number;
+	edits: string | null;
+	audio_version: number;
 }
 
 export class DuplicateError extends Error {
@@ -93,8 +99,20 @@ function toRecording(row: RecordingRow, tagIds?: string[]): Recording {
 		favorite: row.favorite === 1,
 		archivedAt: row.archived_at,
 		trashedAt: row.trashed_at,
-		tagIds: tagIds ?? tagIdsFor(row.id)
+		tagIds: tagIds ?? tagIdsFor(row.id),
+		audioVersion: row.audio_version ?? 0,
+		edits: parseEdits(row.edits),
+		originalDurationSeconds: row.original_path ? row.original_duration_seconds : null
 	};
+}
+
+function parseEdits(raw: string | null): RecordingEdits | null {
+	if (!raw) return null;
+	try {
+		return JSON.parse(raw) as RecordingEdits;
+	} catch {
+		return null;
+	}
 }
 
 async function hashBuffer(buffer: ArrayBuffer): Promise<string> {
@@ -359,9 +377,7 @@ export function updateRecording(
 export function deleteRecording(userId: string, id: string) {
 	const row = getRow(userId, id);
 	if (!row) return;
-	try {
-		unlinkSync(row.file_path);
-	} catch {}
+	removeFiles(row);
 	db.run("DELETE FROM recording_tags WHERE recording_id = ?", [id]);
 	db.run("DELETE FROM recordings WHERE id = ?", [id]);
 	broadcast(userId, "recordings");
@@ -388,11 +404,7 @@ export function emptyTrashedRecordings(userId: string) {
 	});
 	deleteAll();
 
-	for (const row of rows) {
-		try {
-			unlinkSync(row.file_path);
-		} catch {}
-	}
+	for (const row of rows) removeFiles(row);
 	broadcast(userId, "recordings");
 }
 
@@ -402,9 +414,7 @@ export function purgeExpiredTrash() {
 		.query<RecordingRow, [string]>("SELECT * FROM recordings WHERE trashed_at IS NOT NULL AND trashed_at < ?")
 		.all(cutoff);
 	for (const row of rows) {
-		try {
-			unlinkSync(row.file_path);
-		} catch {}
+		removeFiles(row);
 		db.run("DELETE FROM recording_tags WHERE recording_id = ?", [row.id]);
 		db.run("DELETE FROM recordings WHERE id = ?", [row.id]);
 	}
@@ -426,19 +436,225 @@ export function detachTag(userId: string, recordingId: string, tagId: string) {
 
 export function userStorageBytes(userId: string): number {
 	const row = db
-		.query<{ total: number | null }, [string]>("SELECT SUM(file_size_bytes) as total FROM recordings WHERE user_id = ?")
+		.query<{ total: number | null }, [string]>("SELECT SUM(file_size_bytes + original_size_bytes) as total FROM recordings WHERE user_id = ?")
 		.get(userId);
 	return row?.total ?? 0;
 }
 
 export function globalStorageBytes(): number {
-	const row = db.query<{ total: number | null }, []>("SELECT SUM(file_size_bytes) as total FROM recordings").get();
+	const row = db.query<{ total: number | null }, []>("SELECT SUM(file_size_bytes + original_size_bytes) as total FROM recordings").get();
 	return row?.total ?? 0;
 }
 
 export function getAudioFile(userId: string, id: string): { path: string; mimeType: string } | null {
 	const row = getRow(userId, id);
 	return row ? { path: row.file_path, mimeType: row.mime_type } : null;
+}
+
+/** The untouched upload (the same as getAudioFile when never edited). */
+export function getOriginalAudioFile(userId: string, id: string): { path: string; mimeType: string } | null {
+	const row = getRow(userId, id);
+	if (!row) return null;
+	return row.original_path
+		? { path: row.original_path, mimeType: row.original_mime_type ?? row.mime_type }
+		: { path: row.file_path, mimeType: row.mime_type };
+}
+
+function removeFiles(row: RecordingRow) {
+	for (const path of [row.file_path, row.original_path]) {
+		if (!path) continue;
+		try {
+			unlinkSync(path);
+		} catch {}
+	}
+}
+
+// ---- Editing ----------------------------------------------------------------
+
+export class EditBusyError extends Error {
+	constructor() {
+		super("This recording is already being edited, try again in a moment");
+	}
+}
+const editing = new Set<string>();
+
+function originalOf(row: RecordingRow) {
+	return {
+		path: row.original_path ?? row.file_path,
+		mimeType: row.original_mime_type ?? row.mime_type,
+		duration: row.original_path ? (row.original_duration_seconds ?? row.duration_seconds) : row.duration_seconds,
+		size: row.original_path ? row.original_size_bytes : row.file_size_bytes
+	};
+}
+
+/**
+ * Saves edits (or reverts to the original with `null` / no-op edits). The
+ * edited file is always rendered from the untouched original. Returns the
+ * updated recording and whether the spoken content changed (cuts differ), in
+ * which case the caller requeues transcription.
+ */
+export async function saveEdits(
+	userId: string,
+	userStorageLimitMb: number | null,
+	id: string,
+	rawEdits: unknown
+): Promise<{ recording: Recording; cutsChanged: boolean }> {
+	const row = getRow(userId, id);
+	if (!row) throw new Error("Recording not found");
+	if (editing.has(id)) throw new EditBusyError();
+	editing.add(id);
+	try {
+		const original = originalOf(row);
+		const edits = cleanEdits(rawEdits, original.duration);
+		const before = parseEdits(row.edits);
+		const cutsChanged = JSON.stringify(before?.cuts ?? []) !== JSON.stringify(edits?.cuts ?? []);
+		const oldEditedPath = row.original_path ? row.file_path : null;
+
+		if (!edits) {
+			// Revert: the original becomes the recording again.
+			if (!row.original_path) return { recording: toRecording(row), cutsChanged: false };
+			db.run(
+				`UPDATE recordings SET file_path = ?, mime_type = ?, duration_seconds = ?, file_size_bytes = ?,
+					original_path = NULL, original_mime_type = NULL, original_duration_seconds = NULL, original_size_bytes = 0,
+					edits = NULL, audio_version = audio_version + 1 WHERE id = ?`,
+				[original.path, original.mimeType, original.duration, original.size, id]
+			);
+		} else {
+			const format = getSettings().storageFormat;
+			const target = formatInfo(format);
+			const userDir = `${RECORDINGS_DIR}/${userId}`;
+			mkdirSync(userDir, { recursive: true });
+			const outPath = `${userDir}/${id}.edit${row.audio_version + 1}.${target.extension}`;
+			await renderEdits(original.path, outPath, edits, original.duration, format);
+			const size = Bun.file(outPath).size;
+			try {
+				checkStorageQuota(userId, userStorageLimitMb, size - (oldEditedPath ? row.file_size_bytes : 0));
+			} catch (err) {
+				rmSync(outPath, { force: true });
+				throw err;
+			}
+			const duration = clampDuration((await probeDurationSeconds(outPath)) ?? original.duration);
+			db.run(
+				`UPDATE recordings SET file_path = ?, mime_type = ?, duration_seconds = ?, file_size_bytes = ?,
+					original_path = ?, original_mime_type = ?, original_duration_seconds = ?, original_size_bytes = ?,
+					edits = ?, audio_version = audio_version + 1 WHERE id = ?`,
+				[outPath, target.mimeType, duration, size, original.path, original.mimeType, original.duration, original.size, JSON.stringify(edits), id]
+			);
+		}
+		if (oldEditedPath) rmSync(oldEditedPath, { force: true });
+		broadcast(userId, "recordings");
+		return { recording: toRecording(getRow(userId, id)!), cutsChanged };
+	} finally {
+		editing.delete(id);
+	}
+}
+
+/** "<title> edited", or "<title> edited (2)", (3)... when that name is
+ * taken (bin included). A copy of a copy counts from the same base name
+ * instead of piling up "edited edited". */
+function editedTitle(userId: string, title: string): string {
+	const base = (title.trim() || "Recording").replace(/ edited(?: \(\d+\))?$/i, "");
+	const taken = new Set(
+		db
+			.query<{ title: string }, [string]>("SELECT title FROM recordings WHERE user_id = ?")
+			.all(userId)
+			.map((r) => r.title.trim().toLowerCase())
+	);
+	let name = `${base} edited`;
+	for (let n = 2; taken.has(name.toLowerCase()); n++) name = `${base} edited (${n})`;
+	return name;
+}
+
+/**
+ * Saves edits as a NEW recording, "<title> edited", rendered from the source's
+ * untouched audio. The source recording is never changed. The copy gets the
+ * same date, description, favourite and tags. Its transcript is copied when
+ * nothing was cut; otherwise `cutsChanged` tells the caller to transcribe it.
+ */
+export async function saveEditedCopy(
+	userId: string,
+	userStorageLimitMb: number | null,
+	id: string,
+	rawEdits: unknown
+): Promise<{ recording: Recording; cutsChanged: boolean }> {
+	const row = getRow(userId, id);
+	if (!row) throw new Error("Recording not found");
+	if (editing.has(id)) throw new EditBusyError();
+	editing.add(id);
+	try {
+		const original = originalOf(row);
+		const edits = cleanEdits(rawEdits, original.duration);
+		if (!edits) throw new Error("There are no edits to save");
+		const cutsChanged = edits.cuts.length > 0;
+
+		const format = getSettings().storageFormat;
+		const target = formatInfo(format);
+		const userDir = `${RECORDINGS_DIR}/${userId}`;
+		mkdirSync(userDir, { recursive: true });
+		const newId = crypto.randomUUID();
+		const outPath = `${userDir}/${newId}.${target.extension}`;
+		await renderEdits(original.path, outPath, edits, original.duration, format);
+		let size: number;
+		let contentHash: string;
+		let duration: number;
+		try {
+			size = Bun.file(outPath).size;
+			checkStorageQuota(userId, userStorageLimitMb, size);
+			contentHash = await hashBuffer(await Bun.file(outPath).arrayBuffer());
+			duration = clampDuration((await probeDurationSeconds(outPath)) ?? original.duration);
+		} catch (err) {
+			rmSync(outPath, { force: true });
+			throw err;
+		}
+
+		const keepTranscript = !cutsChanged && row.transcript_status === "done" ? row.transcript : null;
+		db.transaction(() => {
+			db.run(
+				`INSERT INTO recordings
+					(id, user_id, title, description, file_path, content_hash, duration_seconds, file_size_bytes, mime_type,
+					 favorite, created_at, transcript, transcript_status)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				[
+					newId,
+					userId,
+					editedTitle(userId, row.title),
+					row.description,
+					outPath,
+					contentHash,
+					duration,
+					size,
+					target.mimeType,
+					row.favorite,
+					row.created_at,
+					keepTranscript,
+					keepTranscript ? "done" : "none"
+				]
+			);
+			db.run("INSERT INTO recording_tags (recording_id, tag_id) SELECT ?, tag_id FROM recording_tags WHERE recording_id = ?", [
+				newId,
+				id
+			]);
+		})();
+		broadcast(userId, "recordings");
+		return { recording: toRecording(getRow(userId, newId)!), cutsChanged: !keepTranscript };
+	} finally {
+		editing.delete(id);
+	}
+}
+
+/** A few seconds of the original with the effects in `rawEdits` applied. */
+export async function previewEffects(userId: string, id: string, rawEdits: unknown, at: number): Promise<Uint8Array> {
+	const row = getRow(userId, id);
+	if (!row) throw new Error("Recording not found");
+	const original = originalOf(row);
+	const edits = cleanEdits({ ...(rawEdits as object), cuts: [] }, original.duration) ?? {
+		cuts: [],
+		normalize: false,
+		gainDb: 0,
+		noise: "off" as const
+	};
+	const start = Math.max(0, Math.min(Number(at) || 0, original.duration - 1));
+	return renderEffectsPreview(original.path, edits, start, Math.min(12, original.duration - start));
 }
 
 // The transcription queue processes by recording id alone (it's a background

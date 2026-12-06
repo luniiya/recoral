@@ -1,5 +1,5 @@
 import { state, derived } from "$lib/reactivity";
-import type { ExportFormat, Recording } from "@recoral/shared";
+import type { ExportFormat, Recording, RecordingEdits } from "@recoral/shared";
 import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { api } from "./api";
@@ -145,10 +145,60 @@ function audioUrl(id: string) {
   // <audio src> loads directly, with no way to attach an Authorization
   // header, so the token (when auth is token-based, i.e. mobile) has to
   // ride along as a query param instead.
-  const path = `/api/recordings/${id}/audio`;
+  // ?v= changes when the audio is edited, so nothing plays a cached old copy.
+  return serverAudioUrl(id, `v=${audioVersion(id)}`);
+}
+function serverAudioUrl(id: string, query: string) {
+  const path = `/api/recordings/${id}/audio?${query}`;
   return api.token
-    ? api.url(`${path}?token=${encodeURIComponent(api.token)}`)
+    ? api.url(`${path}&token=${encodeURIComponent(api.token)}`)
     : api.url(path);
+}
+/** Bumps whenever the recording's audio file changes (edit saved / reverted). */
+function audioVersion(id: string): number {
+  return all.value.find((r) => r.id === id)?.audioVersion ?? 0;
+}
+// ---- Editing (server recordings only) --------------------------------------
+/** The untouched original, which the editor always works on. */
+function originalAudioUrl(id: string) {
+  return serverAudioUrl(id, `original=1&v=${audioVersion(id)}`);
+}
+async function editError(res: Response, fallback: string): Promise<Error> {
+  const body = await res.json().catch(() => ({}));
+  return new Error((body as { error?: string }).error ?? fallback);
+}
+/** Saves edits as a new "<title> edited" recording (the original is left
+ * as it is) and returns the copy. null reverts a recording that the first
+ * version of the editor changed in place; this phone's copy of the old audio
+ * is dropped then. */
+async function saveEdits(id: string, edits: RecordingEdits | null): Promise<Recording> {
+  const res = await api.fetch(`/api/recordings/${id}/edits`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ edits }),
+  });
+  if (!res.ok) throw await editError(res, "Couldn't save the edits");
+  const recording: Recording = await res.json();
+  if (recording.id === id) {
+    all.value = all.value.map((r) => (r.id === id ? recording : r));
+    if (isNativePlatform()) await removeLocalCopies([id]);
+  } else if (!all.value.some((r) => r.id === recording.id)) {
+    all.value = [recording, ...all.value];
+  }
+  saveServerCache(all.value);
+  return recording;
+}
+/** A few seconds from `at` (original timeline) with the effects applied. */
+async function previewEffects(id: string, edits: RecordingEdits, at: number): Promise<Blob> {
+  const res = await api.fetch(`/api/recordings/${id}/edits/preview`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ edits, at }),
+  });
+  if (!res.ok) throw await editError(res, "Couldn't preview the effects");
+  return res.blob();
 }
 // The recording's raw file bytes, for in-app analysis (Voice tab). Local
 // files are read through Filesystem rather than fetch() on their
@@ -316,9 +366,19 @@ async function load() {
     });
     if (res.ok) {
       haveServerList = true;
-      all.value = await res.json();
+      const list: Recording[] = await res.json();
+      const before = new Map(all.value.map((r) => [r.id, r.audioVersion ?? 0]));
+      all.value = list;
       saveServerCache(all.value);
       void cleanUpLocalCopies(all.value);
+      // Edited elsewhere since this phone saved its copy: that copy is stale.
+      if (isNativePlatform()) {
+        void removeLocalCopies(
+          list
+            .filter((r) => before.has(r.id) && before.get(r.id) !== (r.audioVersion ?? 0))
+            .map((r) => r.id),
+        );
+      }
     }
   } catch {
     // Offline: keep showing whatever was cached from the last successful load.
@@ -969,6 +1029,10 @@ export const recordingsStore = {
   },
   audioUrl,
   audioBytes,
+  audioVersion,
+  originalAudioUrl,
+  saveEdits,
+  previewEffects,
   saveToDownloads,
   exportUrl,
   exportForShare,

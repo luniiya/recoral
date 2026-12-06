@@ -19,7 +19,6 @@ import Dialog from "./Dialog";
 import { onboarding } from "$lib/onboarding";
 import { segmentedIndicator } from "$lib/motion";
 import ExportFormatDialog from "./ExportFormatDialog";
-import Toggle from "./Toggle";
 import FadeScroll from "./FadeScroll";
 import TagChip from "./TagChip";
 import TagChips from "./TagChips";
@@ -38,6 +37,7 @@ import {
 import { useEscapeToClose } from "$lib/vimEscapeToClose";
 import StatusBarSpacer from "./StatusBarSpacer";
 import VoiceGraph from "./VoiceGraph";
+import RecordingEditor from "./RecordingEditor";
 import { voicePreference } from "$lib/voicePreference";
 interface Props {
   recording: DisplayRecording;
@@ -98,6 +98,18 @@ export default function RecordingDetail(
     let tagPickerOpen = state(false);
     let pendingRemoveTag = state<Tag | null>(null);
     let pendingTrash = state(false);
+    // Editing happens on the server (it keeps the original), so only for
+    // recordings that are uploaded, while online.
+    let editing = state(false);
+    let canEdit = derived(() => !isLocal.value && !onboarding.isOffline);
+    reactiveEffect(() => {
+      void recording.value.id;
+      editing.value = false;
+    });
+    function openEditor() {
+      playbackEl.value?.pause();
+      editing.value = true;
+    }
     let pendingRetranscribe = state(false);
     // On the phone, (re)transcribing asks where: on this device (offline
     // Whisper) or on the server. "replace" = there's already a transcript.
@@ -237,14 +249,10 @@ export default function RecordingDetail(
       a.click();
       a.remove();
     }
+    // Phone: one Share button for both "send to an app" and "save to files"
+    // (the dialog asks where, then the format).
     function shareRecording() {
-      if (sharing.value) return;
-      // Still waiting to upload: there's no server copy to convert yet, so
-      // the recorder's own local file is shared as-is, no format to pick.
-      if (recording.value.id.startsWith("local-")) {
-        void shareAs(null);
-        return;
-      }
+      if (sharing.value || saving.value) return;
       exportPicker.value = "share";
     }
     async function shareAs(format: ExportFormat | null) {
@@ -392,6 +400,7 @@ export default function RecordingDetail(
                     </button>{" "}
                   </>
                 ) : null}{" "}
+                {isNativePlatform() ? null : (
                 <button
                   aria-label={
                     isNativePlatform()
@@ -433,7 +442,8 @@ export default function RecordingDetail(
                       }
                     ></path>{" "}
                   </svg>{" "}
-                </button>{" "}
+                </button>
+                )}{" "}
                 {isNativePlatform() ? (
                   <>
                     {" "}
@@ -515,6 +525,50 @@ export default function RecordingDetail(
                     </button>{" "}
                   </>
                 )}{" "}
+                {isNativePlatform() && !isLocal.value ? (
+                  <button
+                    aria-label={hasLocalFile.value ? "Remove from this phone" : "Keep on this phone"}
+                    title={hasLocalFile.value ? "Remove from this phone" : "Keep on this phone"}
+                    disabled={downloading.value}
+                    className={[
+                      "flex size-8 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-accent-600 dark:hover:bg-white/5",
+                      downloading.value ? "animate-pulse text-accent-600" : "",
+                    ].join(" ")}
+                    onClick={eventHandler(() => setKeepOnPhone(!hasLocalFile.value))}
+                  >
+                    {hasLocalFile.value ? (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="size-4">
+                        <path d="M13 21h-5a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8" />
+                        <path d="M22 22l-5 -5" />
+                        <path d="M17 22l5 -5" />
+                        <path d="M11 4h2" />
+                        <path d="M12 17v.01" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="size-4">
+                        <path d="M12.5 21h-4.5a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v7" />
+                        <path d="M11 4h2" />
+                        <path d="M12 17v.01" />
+                        <path d="M19 16v6" />
+                        <path d="M22 19l-3 3l-3 -3" />
+                      </svg>
+                    )}
+                  </button>
+                ) : null}{" "}
+                {canEdit.value && !editing.value ? (
+                  <button
+                    aria-label={"Edit"}
+                    title={"Edit"}
+                    className="flex size-8 items-center justify-center rounded-full text-gray-400 transition hover:bg-gray-100 hover:text-accent-600 dark:hover:bg-white/5"
+                    onClick={eventHandler(openEditor)}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="size-4">
+                      <circle cx="6" cy="6" r="2.5" />
+                      <circle cx="6" cy="18" r="2.5" />
+                      <path d="M8 7.5 20 17M8 16.5 20 7" />
+                    </svg>
+                  </button>
+                ) : null}{" "}
                 <button
                   aria-label={"Move to bin"}
                   title={"Move to bin"}
@@ -703,37 +757,19 @@ export default function RecordingDetail(
                   title={
                     exportPicker.value === "share" ? "Share as" : "Download as"
                   }
-                  onselect={(format) => {
+                  destinations={isNativePlatform() && exportPicker.value === "share"}
+                  // Still waiting to upload: there's no server copy to convert
+                  // yet, so only the recorder's own file can go out, as-is.
+                  onlyOriginal={recording.value.id.startsWith("local-")}
+                  onselect={(format, destination) => {
                     const action = exportPicker.value;
                     exportPicker.value = null;
-                    if (action === "share") void shareAs(format);
+                    const asIs = recording.value.id.startsWith("local-") ? null : format;
+                    if (action === "share" && destination === "app") void shareAs(asIs);
+                    else if (action === "share") void saveOnPhone(asIs);
                     else startDownload(format);
                   }}
                   onclose={() => (exportPicker.value = null)}
-                  footer={
-                    isNativePlatform() &&
-                    exportPicker.value === "download" &&
-                    !isLocal.value
-                      ? () => (
-                          <div className="flex items-center justify-between gap-4 px-3">
-                            <div>
-                              <p className="text-sm font-medium text-gray-900 dark:text-gray-100">
-                                {"Keep on this phone"}
-                              </p>
-                              <p className="text-xs text-gray-500 dark:text-gray-400">
-                                {downloading.value
-                                  ? "Downloading…"
-                                  : "Plays without internet, stays inside the app"}
-                              </p>
-                            </div>
-                            <Toggle
-                              checked={hasLocalFile.value || downloading.value}
-                              onchange={(checked) => setKeepOnPhone(checked)}
-                            />
-                          </div>
-                        )
-                      : undefined
-                  }
                 />
               ) : null}{" "}
               {transcribeChooser.value ? (
@@ -821,6 +857,14 @@ export default function RecordingDetail(
                 </>
               ) : null}{" "}
             </div>{" "}
+            {editing.value ? (
+              <RecordingEditor
+                key={recording.value.id}
+                recording={recording.value}
+                onclose={() => (editing.value = false)}
+              />
+            ) : (
+            <>
             <div
               data-voice-card
               className={[
@@ -1370,6 +1414,8 @@ export default function RecordingDetail(
                 }
               />{" "}
             </div>{" "}
+            </>
+            )}
           </div>
         </>
       ),

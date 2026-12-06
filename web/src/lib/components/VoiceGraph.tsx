@@ -161,7 +161,8 @@ export default function VoiceGraph(__incoming: Props) {
       error.value = null;
       progress.value = 0;
       let unsubscribe = () => {};
-      analyzeRecording(id, () => recordingsStore.audioBytes(id))
+      // Keyed by audio version too: an edited recording is analysed afresh.
+      analyzeRecording(`${id}@${recordingsStore.audioVersion(id)}`, () => recordingsStore.audioBytes(id))
         .then((r) => {
           if (!alive) return;
           result.value = r;

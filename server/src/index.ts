@@ -30,14 +30,19 @@ import {
 	deleteRecording,
 	detachTag as detachRecordingTag,
 	DuplicateError,
+	EditBusyError,
 	emptyTrashedRecordings,
 	getAudioFile,
+	getOriginalAudioFile,
 	getRecording,
 	globalStorageBytes,
 	listRecordings,
 	NotAudioError,
+	previewEffects,
 	purgeExpiredTrash,
 	QuotaError,
+	saveEdits,
+	saveEditedCopy,
 	searchRecordings,
 	updateRecording,
 	userStorageBytes
@@ -841,7 +846,9 @@ const server = Bun.serve({
 			const user = userFromRequest(req, true);
 			if (!user) return new Response(null, { status: 401 });
 
-			const audio = getAudioFile(user.id, req.params.id);
+			// ?original=1: the untouched upload, for the editor.
+			const wantOriginal = new URL(req.url).searchParams.get("original") === "1";
+			const audio = wantOriginal ? getOriginalAudioFile(user.id, req.params.id) : getAudioFile(user.id, req.params.id);
 			if (!audio) return new Response(null, { status: 404 });
 
 			const mimeType = servedAudioMime(audio.mimeType);
@@ -879,6 +886,62 @@ const server = Bun.serve({
 			} catch (err) {
 				console.error(`[export] Failed to convert recording ${req.params.id}:`, err);
 				return Response.json({ error: "Failed to convert recording" }, { status: 500 });
+			}
+		},
+
+		// Save edits (cuts, noise reduction, loudness) or revert with
+		// { edits: null }. Rendered from the untouched original, see
+		// saveEdits() in recordings.ts.
+		"/api/recordings/:id/edits": {
+			POST: async (req) => {
+				try {
+					const user = requireUser(req);
+					const body = await readJson(req, SMALL_JSON_LIMIT);
+					// Saving edits makes a new "<title> edited" recording and leaves
+					// this one untouched. { edits: null } reverts a recording that was
+					// edited in place by the first version of the editor.
+					const edits = body?.edits ?? null;
+					const { recording, cutsChanged } = edits
+						? await saveEditedCopy(user.id, user.storageLimitMb, req.params.id, edits)
+						: await saveEdits(user.id, user.storageLimitMb, req.params.id, null);
+					// Cut speech would still be in the old transcript (or the copy has none).
+					if (cutsChanged && getSettings().transcriptionEnabled) {
+						enqueueTranscription(recording.id, true);
+						return Response.json({ ...recording, transcriptStatus: "pending" });
+					}
+					return Response.json(recording);
+				} catch (err) {
+					if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
+					if (err instanceof QuotaError) return Response.json({ error: err.message }, { status: 413 });
+					if (err instanceof EditBusyError) return Response.json({ error: err.message }, { status: 409 });
+					const auth = authErrorResponse(err);
+					if (auth) return auth;
+					const message = (err as Error).message;
+					if (message === "Recording not found") return new Response(null, { status: 404 });
+					if (message.startsWith("ffmpeg")) {
+						console.error(`[edit] Failed to render recording ${req.params.id}:`, err);
+						return Response.json({ error: "Couldn't apply the edits to this recording" }, { status: 500 });
+					}
+					return Response.json({ error: message }, { status: 400 });
+				}
+			}
+		},
+
+		"/api/recordings/:id/edits/preview": {
+			POST: async (req) => {
+				try {
+					const user = requireUser(req);
+					const body = await readJson(req, SMALL_JSON_LIMIT);
+					const wav = await previewEffects(user.id, req.params.id, body?.edits ?? {}, Number(body?.at) || 0);
+					return new Response(wav as Uint8Array<ArrayBuffer>, { headers: { "Content-Type": "audio/wav", "Cache-Control": "no-store" } });
+				} catch (err) {
+					if (err instanceof PayloadTooLargeError) return payloadTooLargeResponse(err);
+					const auth = authErrorResponse(err);
+					if (auth) return auth;
+					if ((err as Error).message === "Recording not found") return new Response(null, { status: 404 });
+					console.error(`[edit] Preview failed for ${req.params.id}:`, err);
+					return Response.json({ error: "Couldn't preview the effects" }, { status: 500 });
+				}
 			}
 		},
 

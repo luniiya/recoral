@@ -139,7 +139,46 @@
 - [ ] Transcription container still runs as root (internal only, not exposed; GPU device access as non-root needs testing on real ROCm/CUDA hardware first).
 - [ ] Rate limiting beyond login (signup, per-IP lockout across many usernames) if a server is ever exposed with signups open.
 
+## v0.5 (then v1)
+
+### Done (2026-12-05)
+
+- [x] **Voice analysis tab** (opt-in, Settings > Features): pitch with female/androgynous/male bands, resonance (F1/F2/F3), gender estimate, weight, breathiness. Zone colours fill the whole card, F1/F2/F3 glow on hover.
+- [x] **Live voice while recording**: the Voice tab of the live panel draws the graph as you talk (`voice/liveWorker.ts`, 1.5 s window every 50 ms, 50 ms native reads). Only runs while that tab is open.
+- [x] **Lazy live transcription**: Whisper only runs while the Transcription tab is open and catches up from the start when opened. Never opened means the server transcribes after upload.
+- [x] **Opt-in voice screen after sign-up** (`/welcome`, Beta label, Pitch + Resonance screenshots matching the theme).
+- [x] Graphs redraw on theme / accent change (labels were invisible after switching), pinker dark-mode Female band.
+- [x] Motion pass: tab slides, record button morphs into the stop button, sheet/menu pop-ins, navbar hides with the keyboard, no Chromium link ghost on long press.
+- [x] About card on Account (version, GitHub, Report a bug with a pre-filled issue) and an "Update available" badge next to Server online (server checks GitHub releases every 6 h, `RECORAL_UPDATE_CHECK=false` to turn off).
+- [x] Version bumped to 0.5.0.
+
+### Left for 0.5
+
+- [x] **Recording editing** (2026-12-05): Edit button on a recording. Timeline tab (waveform of the original, drag to select, resize with handles, Cut / Keep only this, tap a cut part to restore it, undo/redo, zoom + overview strip, playback skips cuts). Non-destructive: the server keeps the original and renders the edits from it with ffmpeg, "Revert to original" brings it back. Cutting redoes the transcript.
+- [x] **Loudness** (2026-12-05): Normalize (one measured volume change to -16 LUFS + limiter) and Volume -12..+12 dB.
+- [x] **Background noise reduction** (2026-12-05): Off / Light / Medium / Strong on the server (afftdn, tuned to each recording's measured noise floor). "Hear it with these effects" previews a few seconds.
+- [x] Saving an edit makes a new "<name> edited" recording (same date, description, favourite, tags; transcript copied if nothing was cut, else transcribed again). The original is never touched (2026-12-06).
+- [ ] Test editing on the phone (Edit button only shows for uploaded recordings while online).
+- [ ] Retake the dark Pitch and light Resonance welcome screenshots (taken before the theme-redraw fix, so their axis labels are invisible): `web/static/onboarding/`.
+- [ ] Check on a real phone that GitHub / Report a bug / Update available open in the system browser, not inside the app.
+- [ ] Offline mode has no update check (no server to ask). Maybe check GitHub directly there.
+
+### Upgrade checks before releasing 0.5
+
+Checked by reading the code on 2026-12-05. A real upgrade run (old version, then new on the same data) is still to do.
+
+- [x] Server 0.3 to 0.4: no database changes, nothing to migrate.
+- [x] Server 0.4 to 0.5: two new columns (`settings.storage_format`, `recordings.transcript_attempts`), added automatically with defaults at startup. Login sessions are converted to hashed tokens at startup (0.4 tokens were UUIDs, so all of them get converted and nobody is logged out). Old recordings keep their own file and format, only new ones are FLAC.
+- [x] Phone 0.4 to 0.5: server choice / offline mode key unchanged. The phone library moved from Preferences / localStorage into SQLite with a one-time copy that only deletes the old data after the copy committed, and retries on the next launch if it fails.
+- [x] Actually run it on the server (2026-12-05): 0.4.0 server on a throwaway data folder, made an account, a login session and a recording, then started 0.5 on the same folder. The old login still works, the recording lists and its audio downloads byte for byte, sessions got hashed, the new columns exist. Transcription wasn't covered (no Whisper container in the test).
+- [ ] Same on the phone: install the 0.4.0 APK, make a recording that hasn't uploaded yet, install 0.5 over it, check it's still there and uploads.
+- [ ] Re-run the existing test suites (`web/tests`, `bun run test:e2e`) before tagging; they weren't run for the 0.4 release.
+
 ## Later / unsorted
+
+- [ ] Vocal / music separation (remove the voice from music or the opposite), as an editor effect.
+- [ ] Editing phone-only / offline recordings on the device.
+- [x] ~~"Download original" for an edited recording~~: not needed, the original stays its own recording (2026-12-06).
 
 - [ ] Domain + GitHub repo availability check for "recoral"
 - [ ] Branding, coral color theme

@@ -170,6 +170,16 @@ ensureColumn("recordings", "transcript_status", "transcript_status TEXT NOT NULL
 // takes the whole server down with it (and so never gets to write "failed")
 // still counts, see MAX_TRANSCRIPTION_ATTEMPTS in transcription.ts.
 ensureColumn("recordings", "transcript_attempts", "transcript_attempts INTEGER NOT NULL DEFAULT 0");
+// Recording editing (2026-12-05): the first saved edit moves the untouched
+// upload to original_path; file_path then points at the rendered edit.
+// `edits` is the JSON recipe (RecordingEdits) applied to the original.
+// audio_version bumps whenever file_path's contents change, so clients refetch.
+ensureColumn("recordings", "original_path", "original_path TEXT");
+ensureColumn("recordings", "original_mime_type", "original_mime_type TEXT");
+ensureColumn("recordings", "original_duration_seconds", "original_duration_seconds REAL");
+ensureColumn("recordings", "original_size_bytes", "original_size_bytes INTEGER NOT NULL DEFAULT 0");
+ensureColumn("recordings", "edits", "edits TEXT");
+ensureColumn("recordings", "audio_version", "audio_version INTEGER NOT NULL DEFAULT 0");
 // Backfill: rows that already carry a transcript (e.g. from a Takeout import
 // done before this column existed) should read as done, not none.
 db.run("UPDATE recordings SET transcript_status = 'done' WHERE transcript IS NOT NULL AND transcript_status = 'none'");
