@@ -15,7 +15,14 @@ function readStored(): OnboardingMode | null {
   const value = localStorage.getItem(STORAGE_KEY);
   return value === "server" || value === "offline" ? value : null;
 }
-let mode = state<OnboardingMode | null>(readStored());
+// Offline first: a fresh install on the phone starts straight in offline
+// mode, connecting a server is opt-in from the Account tab.
+let initial = readStored();
+if (initial === null && isNativePlatform()) {
+  initial = "offline";
+  if (typeof localStorage !== "undefined") localStorage.setItem(STORAGE_KEY, initial);
+}
+let mode = state<OnboardingMode | null>(initial);
 api.setOffline(mode.value === "offline");
 function setMode(next: OnboardingMode | null) {
   mode.value = next;

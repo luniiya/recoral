@@ -6,7 +6,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
-import android.widget.Toast;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -47,8 +46,6 @@ public class DownloadsPlugin extends Plugin {
                 String savedName = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                         ? saveWithMediaStore(source, name, mime)
                         : saveLegacy(source, name);
-                getActivity().runOnUiThread(() ->
-                        Toast.makeText(getContext(), "Saved to Downloads: " + savedName, Toast.LENGTH_SHORT).show());
                 JSObject ret = new JSObject();
                 ret.put("name", savedName);
                 call.resolve(ret);

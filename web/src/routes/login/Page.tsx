@@ -25,6 +25,7 @@ import PasswordMatchHint from "$lib/components/PasswordMatchHint";
 import PasswordStrengthHint from "$lib/components/PasswordStrengthHint";
 import ThemeToggle from "$lib/components/ThemeToggle";
 import { onboarding } from "$lib/onboarding";
+import { mobileBack } from "$lib/mobileBack";
 import { isNativePlatform } from "$lib/platform";
 import { themeStore } from "$lib/theme";
 export type LoginPageHandle = {};
@@ -58,6 +59,16 @@ export default function LoginPage(
     reactiveEffect(() => {
       if (auth.user) return;
       applyAccentHue(accentHue.value);
+    });
+    // Phone: back out of logging in to the app, offline (offline first).
+    function backToApp() {
+      onboarding.completeOffline();
+      goto("/");
+    }
+    onMount(() => {
+      if (!isNativePlatform()) return;
+      mobileBack.set(backToApp);
+      return () => mobileBack.clear();
     });
     onMount(() => {
       // No per-account theme setting exists before login, so the APK's
@@ -210,6 +221,18 @@ export default function LoginPage(
                 .join(" ")}
             >
               {" "}
+              {isNativePlatform() ? (
+                <button
+                  type={"button"}
+                  aria-label={"Back"}
+                  onClick={eventHandler(backToApp)}
+                  className="absolute top-4 left-4 flex size-9 items-center justify-center rounded-full text-gray-600 transition hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-white/10"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="size-5">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 18l-6-6 6-6" />
+                  </svg>
+                </button>
+              ) : null}
               <div
                 className={["mb-4 flex flex-col items-start gap-2"]
                   .filter(Boolean)
@@ -519,12 +542,9 @@ export default function LoginPage(
                     ]
                       .filter(Boolean)
                       .join(" ")}
-                    onClick={eventHandler(() => {
-                      onboarding.reset();
-                      goto("/setup");
-                    })}
+                    onClick={eventHandler(() => goto("/setup"))}
                   >
-                    {" Not your server? Start over "}
+                    {" Not your server? Change it "}
                   </button>{" "}
                 </>
               ) : null}{" "}

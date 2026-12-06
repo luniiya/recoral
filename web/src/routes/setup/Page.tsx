@@ -11,6 +11,8 @@ import { goto } from "$lib/router";
 import { applyAccentHue, cacheAccentHue } from "$lib/accent";
 import LogoWordmark from "$lib/components/LogoWordmark";
 import { onboarding } from "$lib/onboarding";
+import { auth } from "$lib/auth";
+import { mobileBack } from "$lib/mobileBack";
 import { isNativePlatform } from "$lib/platform";
 import { systemAccentStore } from "$lib/systemAccent";
 import { themeStore } from "$lib/theme";
@@ -24,28 +26,45 @@ export default function SetupPage(
     let serverUrl = state("");
     let connecting = state(false);
     let error = state("");
-    function normalizeUrl(raw: string): string {
+    // Addresses to try, in order. With no scheme typed: https first (a
+    // domain behind a reverse proxy, whose http->https redirect fails inside
+    // the app), then plain http (a bare LAN host:port).
+    function candidateUrls(raw: string): string[] {
       const trimmed = raw.trim().replace(/\/+$/, "");
-      if (!trimmed) return "";
-      // Bare host:port (no scheme) is almost always a local/self-hosted server
-      // reached directly without a reverse proxy in front of it, so plain http
-      // is the sane default, not https.
-      return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+      if (!trimmed) return [];
+      if (/^https?:\/\//i.test(trimmed)) return [trimmed];
+      return [`https://${trimmed}`, `http://${trimmed}`];
+    }
+    async function reachable(url: string) {
+      try {
+        const res = await fetch(`${url}/api/health`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
     }
     async function connect(event: SubmitEvent) {
       event.preventDefault();
       error.value = "";
-      const url = normalizeUrl(serverUrl.value);
-      if (!url) {
+      const urls = candidateUrls(serverUrl.value);
+      if (!urls.length) {
         error.value = "Enter a server address";
         return;
       }
       connecting.value = true;
       try {
-        const res = await fetch(`${url}/api/health`, {
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!res.ok) throw new Error();
+        let url: string | undefined;
+        for (const candidate of urls) {
+          if (await reachable(candidate)) {
+            url = candidate;
+            break;
+          }
+        }
+        if (!url) throw new Error(`no response from ${urls.join(" or ")}`);
+        // Leaving offline mode: the phone's library uploads after login.
+        if (onboarding.isOffline) auth.leaveOfflineProfile();
         onboarding.completeWithServer(url);
         goto("/login");
       } catch (err) {
@@ -56,10 +75,18 @@ export default function SetupPage(
         connecting.value = false;
       }
     }
-    function goOffline() {
-      onboarding.completeOffline();
-      goto("/");
+    // Back to the app, offline. Also when the server was reset from the
+    // login page ("change server"): offline is the default.
+    function goBack() {
+      // No account on a server yet (or the server was reset): offline.
+      if (!onboarding.isOffline && !auth.user) onboarding.completeOffline();
+      if (window.history.length > 1) window.history.back();
+      else goto("/");
     }
+    onMount(() => {
+      mobileBack.set(goBack);
+      return () => mobileBack.clear();
+    });
     onMount(() => {
       if (isNativePlatform()) {
         void systemAccentStore.init().then(() => {
@@ -81,7 +108,7 @@ export default function SetupPage(
           {" "}
           <>
             {" "}
-            <title>{"Set up recoral"}</title>{" "}
+            <title>{"Connect to a server"}</title>{" "}
           </>{" "}
           <section
             className={[
@@ -97,6 +124,16 @@ export default function SetupPage(
                 .join(" ")}
             >
               {" "}
+              <button
+                type={"button"}
+                aria-label={"Back"}
+                onClick={eventHandler(goBack)}
+                className="absolute top-4 left-4 flex size-9 items-center justify-center rounded-full text-gray-600 transition hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-white/10"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="size-5">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 18l-6-6 6-6" />
+                </svg>
+              </button>
               <div
                 className={["mb-8 flex flex-col items-center gap-2"]
                   .filter(Boolean)
@@ -115,7 +152,7 @@ export default function SetupPage(
                     .filter(Boolean)
                     .join(" ")}
                 >
-                  {"Welcome"}
+                  {"Connect to a server"}
                 </h1>{" "}
                 <p
                   className={[
@@ -125,7 +162,7 @@ export default function SetupPage(
                     .join(" ")}
                 >
                   {
-                    " Connect to your recoral server, or record fully offline with no account, ever. "
+                    "Back up and sync your recordings. Everything on this phone gets uploaded after you log in."
                   }
                 </p>{" "}
               </div>{" "}
@@ -183,41 +220,7 @@ export default function SetupPage(
                   {connecting.value ? "Connecting…" : "Connect"}{" "}
                 </button>{" "}
               </form>{" "}
-              <div
-                className={["my-6 flex items-center gap-3"]
-                  .filter(Boolean)
-                  .join(" ")}
-              >
-                {" "}
-                <div
-                  className={["h-px flex-1 bg-gray-200 dark:bg-white/10"]
-                    .filter(Boolean)
-                    .join(" ")}
-                ></div>{" "}
-                <span
-                  className={["text-xs text-gray-400"]
-                    .filter(Boolean)
-                    .join(" ")}
-                >
-                  {"or"}
-                </span>{" "}
-                <div
-                  className={["h-px flex-1 bg-gray-200 dark:bg-white/10"]
-                    .filter(Boolean)
-                    .join(" ")}
-                ></div>{" "}
-              </div>{" "}
-              <button
-                type={"button"}
-                className={[
-                  "w-full rounded-full px-4 py-2.5 text-sm font-medium text-gray-600 ring-1 ring-gray-200 transition hover:bg-gray-100 dark:text-gray-300 dark:ring-white/10 dark:hover:bg-white/5",
-                ]
-                  .filter(Boolean)
-                  .join(" ")}
-                onClick={eventHandler(goOffline)}
-              >
-                {" Go offline "}
-              </button>{" "}
+
             </div>{" "}
           </section>
         </>

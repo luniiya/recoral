@@ -1,4 +1,5 @@
 /* @refresh reset */
+import { toastStore } from "$lib/toast";
 import React from "react";
 import {
   state,
@@ -193,15 +194,20 @@ export default function RecordingDetail(
     function setKeepOnPhone(keep: boolean) {
       if (downloading.value || isLocal.value) return;
       if (!keep) {
-        void recordingsStore.removeLocalCopies([recording.value.id]);
+        recordingsStore
+          .removeLocalCopies([recording.value.id])
+          .then(() => toastStore.show("Removed from this phone"))
+          .catch(() => toastStore.error("Couldn't remove it from this phone"));
         return;
       }
       downloading.value = true;
       recordingsStore
         .downloadForOffline(recording.value.id)
-        .catch((err) =>
-          console.error("[RecordingDetail] Failed to keep on this phone:", err),
-        )
+        .then(() => toastStore.show("Kept on this phone"))
+        .catch((err) => {
+          console.error("[RecordingDetail] Failed to keep on this phone:", err);
+          toastStore.error("Couldn't download it to this phone");
+        })
         .finally(() => (downloading.value = false));
     }
     function downloadRecording() {
@@ -214,19 +220,21 @@ export default function RecordingDetail(
       }
       exportPicker.value = "download";
     }
-    // Phone: a real file in the Downloads folder (the native side shows a
-    // "Saved to Downloads" toast).
+    // Phone: a real file in the Downloads folder.
     async function saveOnPhone(format: ExportFormat | null) {
       if (saving.value) return;
       saving.value = true;
+      toastStore.show("Saving to Downloads…");
       try {
-        await recordingsStore.saveToDownloads(
+        const name = await recordingsStore.saveToDownloads(
           recording.value.id,
           recordingDisplayTitle(recording.value),
           format,
         );
+        toastStore.show(`Saved to Downloads: ${name}`);
       } catch (err) {
         console.error("[RecordingDetail] Failed to save to Downloads:", err);
+        toastStore.error("Couldn't save to Downloads");
       } finally {
         saving.value = false;
       }

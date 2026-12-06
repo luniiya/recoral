@@ -19,6 +19,7 @@ import { page } from "$lib/router";
 import AvatarMenu from "$lib/components/AvatarMenu";
 import BottomNav from "$lib/components/BottomNav";
 import BulkJobToast from "$lib/components/BulkJobToast";
+import Toast from "$lib/components/Toast";
 import ConfirmDialog from "$lib/components/ConfirmDialog";
 import HeaderBrand from "$lib/components/HeaderBrand";
 import SearchBar from "$lib/components/SearchBar";
@@ -815,7 +816,7 @@ export default function MainLayout(
             </>
           ) : null}{" "}
           <BottomNav /> <VimEscapeHandler /> <VimSearchHandler />{" "}
-          <BulkJobToast />{" "}
+          <BulkJobToast /> <Toast />{" "}
           {recordingsStore.importError ? (
             <>
               {" "}

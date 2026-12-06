@@ -1,6 +1,6 @@
 /* @refresh reset */
 import React from "react";
-import { useComponent, eventHandler, Anchor } from "$lib/reactivity";
+import { useComponent, eventHandler, Anchor, state } from "$lib/reactivity";
 import { api } from "$lib/api";
 import { auth } from "$lib/auth";
 import Avatar from "$lib/components/Avatar";
@@ -19,11 +19,24 @@ export default function AccountPage(
   },
 ) {
   return useComponent(__incoming, (__props, __scope) => {
+    // First tap arms it, second tap signs out; it disarms on its own.
+    let confirmSignOut = state(false);
+    let disarm: ReturnType<typeof setTimeout> | undefined;
+    function signOut() {
+      if (!confirmSignOut.value) {
+        confirmSignOut.value = true;
+        clearTimeout(disarm);
+        disarm = setTimeout(() => (confirmSignOut.value = false), 4000);
+        return;
+      }
+      clearTimeout(disarm);
+      void auth.logout();
+    }
     // Offline -> server: pick the server and log in; the phone's library
     // stays put and uploads once logged in (sync.ts).
+    // Stays offline until a server actually connects (setup page), so
+    // backing out of it just returns here.
     function connectServer() {
-      auth.leaveOfflineProfile();
-      onboarding.reset();
       goto("/setup");
     }
     return {
@@ -248,19 +261,22 @@ export default function AccountPage(
                     ) : (
                       <button
                       className={[
-                        "card w-full p-4 text-left text-sm font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10",
+                        "card w-full p-4 text-left text-sm font-medium transition",
+                        confirmSignOut.value
+                          ? "bg-red-600 text-white hover:bg-red-700 dark:bg-red-600 dark:text-white"
+                          : "text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10",
                       ]
                         .filter(Boolean)
                         .join(" ")}
-                      onClick={eventHandler(() => auth.logout())}
+                      onClick={eventHandler(signOut)}
                     >
-                      {" Sign out "}
+                      {confirmSignOut.value ? "Tap again to sign out" : "Sign out"}
                     </button>
                     )}{" "}
                   </div>{" "}
                 </div>{" "}
                 <div
-                  className={["mx-auto w-full max-w-xl px-6 pb-24 md:pb-6"]
+                  className={["mx-auto w-full max-w-xl px-6 pb-[calc(6rem+var(--safe-area-inset-bottom,env(safe-area-inset-bottom)))] md:pb-6"]
                     .filter(Boolean)
                     .join(" ")}
                 >
