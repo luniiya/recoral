@@ -290,7 +290,14 @@ export default function RecordingDetail(
       window.addEventListener("keydown", onKeydown);
       return () => window.removeEventListener("keydown", onKeydown);
     });
-    useEscapeToClose(() => void handleClose(), { skipWhileTyping: true });
+    // While editing, Escape belongs to the editor (clears the selection or a
+    // confirm); closing the panel there would throw the edits away.
+    useEscapeToClose(
+      () => {
+        if (!editing.value) void handleClose();
+      },
+      { skipWhileTyping: true },
+    );
     return {
       render: () => (
         <>
