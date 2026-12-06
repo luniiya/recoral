@@ -902,7 +902,15 @@ const server = Bun.serve({
 					// edited in place by the first version of the editor.
 					const edits = body?.edits ?? null;
 					const { recording, cutsChanged } = edits
-						? await saveEditedCopy(user.id, user.storageLimitMb, req.params.id, edits)
+						? await saveEditedCopy(
+								user.id,
+								user.storageLimitMb,
+								req.params.id,
+								edits,
+								// What the app shows for an untitled recording (its date),
+								// so the copy isn't just "Recording edited".
+								typeof body?.displayTitle === "string" ? body.displayTitle.slice(0, 200) : undefined
+							)
 						: await saveEdits(user.id, user.storageLimitMb, req.params.id, null);
 					// Cut speech would still be in the old transcript (or the copy has none).
 					if (cutsChanged && getSettings().transcriptionEnabled) {

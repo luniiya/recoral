@@ -575,7 +575,8 @@ export async function saveEditedCopy(
 	userId: string,
 	userStorageLimitMb: number | null,
 	id: string,
-	rawEdits: unknown
+	rawEdits: unknown,
+	displayTitle?: string
 ): Promise<{ recording: Recording; cutsChanged: boolean }> {
 	const row = getRow(userId, id);
 	if (!row) throw new Error("Recording not found");
@@ -617,7 +618,7 @@ export async function saveEditedCopy(
 				[
 					newId,
 					userId,
-					editedTitle(userId, row.title),
+					editedTitle(userId, row.title.trim() || displayTitle?.trim() || ""),
 					row.description,
 					outPath,
 					contentHash,

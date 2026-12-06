@@ -20,6 +20,7 @@ import {
   type RecordingEdits,
 } from "@recoral/shared";
 import { recordingsStore } from "$lib/recordings";
+import { recordingDisplayTitle } from "$lib/format";
 import { rootLook } from "$lib/rootLook";
 import { segmentedIndicator } from "$lib/motion";
 import Toggle from "$lib/components/Toggle";
@@ -804,7 +805,8 @@ export default function RecordingEditor(
       saving.value = true;
       saveError.value = null;
       try {
-        await recordingsStore.saveEdits(rec.id, next);
+        // An untitled recording shows its date: the copy is named after that.
+        await recordingsStore.saveEdits(rec.id, next, recordingDisplayTitle(rec));
         onclose.value();
       } catch (e) {
         saveError.value = (e as Error).message;

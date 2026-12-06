@@ -171,12 +171,12 @@ async function editError(res: Response, fallback: string): Promise<Error> {
  * as it is) and returns the copy. null reverts a recording that the first
  * version of the editor changed in place; this phone's copy of the old audio
  * is dropped then. */
-async function saveEdits(id: string, edits: RecordingEdits | null): Promise<Recording> {
+async function saveEdits(id: string, edits: RecordingEdits | null, displayTitle?: string): Promise<Recording> {
   const res = await api.fetch(`/api/recordings/${id}/edits`, {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ edits }),
+    body: JSON.stringify({ edits, displayTitle }),
   });
   if (!res.ok) throw await editError(res, "Couldn't save the edits");
   const recording: Recording = await res.json();
