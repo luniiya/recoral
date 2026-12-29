@@ -18,6 +18,7 @@ export interface BulkJob {
 	status: "processing" | "done";
 	total: number;
 	processed: number;
+	failed: number;
 }
 
 const jobs = new Map<string, BulkJob>();
@@ -35,7 +36,9 @@ async function runJob(job: BulkJob, ids: string[], apply: (id: string) => void |
 		for (const id of chunk) {
 			try {
 				await apply(id);
-			} catch {
+			} catch (err) {
+				console.error("Bulk operation failed", id, err);
+				job.failed++;
 				// One bad id (already deleted, belongs to someone else, whatever)
 				// shouldn't take the rest of a thousand-item job down with it.
 			}
@@ -50,7 +53,7 @@ async function runJob(job: BulkJob, ids: string[], apply: (id: string) => void |
 }
 
 export function startBulkJob(userId: string, ids: string[], apply: (id: string) => void | Promise<void>): BulkJob {
-	const job: BulkJob = { id: crypto.randomUUID(), userId, status: "processing", total: ids.length, processed: 0 };
+	const job: BulkJob = { id: crypto.randomUUID(), userId, status: "processing", total: ids.length, processed: 0, failed: 0 };
 	jobs.set(job.id, job);
 	void runJob(job, ids, apply);
 	return job;

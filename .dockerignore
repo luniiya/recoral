@@ -13,6 +13,7 @@ README.md
 # ever referenced by the Dockerfile). Same for a personal Google Takeout
 # export sitting at the repo root (270MB, also gitignored, also unused by
 # the build).
+/data/
 server/data/
 *.zip
 Takeout/

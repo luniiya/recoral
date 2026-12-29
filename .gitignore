@@ -11,6 +11,7 @@ dist/
 build/
 
 # local sqlite data
+/data/
 server/data/
 
 # personal Google Takeout export, never commit this
