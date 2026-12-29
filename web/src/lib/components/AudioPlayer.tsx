@@ -59,6 +59,15 @@ function buildWavePath() {
   return `M${points.join(" L")}`;
 }
 const WAVE_PATH = buildWavePath();
+// The element's own duration when it's a real number, else the recording's
+// stored length, else 0 (unknown). Never Infinity/NaN, which would break the
+// progress maths, show "-0:00", and throw when assigned to currentTime.
+export function resolveDuration(media: number, fallback?: number): number {
+  if (Number.isFinite(media) && media > 0) return media;
+  if (fallback !== undefined && Number.isFinite(fallback) && fallback > 0)
+    return fallback;
+  return 0;
+}
 interface Props {
   src: string;
   title: string;
@@ -80,6 +89,10 @@ interface Props {
   // same shared value either way (sharedVolume.ts), this only
   // hides the redundant inline UI.
   hideVolumeControl?: boolean;
+  // The recording's known length, used while the element itself reports a
+  // non-finite duration: Chrome's MediaRecorder WebM files have no duration
+  // in their header, so audio.duration is Infinity until fully read.
+  fallbackDuration?: number;
 }
 export type AudioPlayerHandle = {};
 export default function AudioPlayer(
@@ -126,9 +139,20 @@ export default function AudioPlayer(
         "hideVolumeControl",
         false,
         false,
+      ),
+      fallbackDuration = prop<Props["fallbackDuration"]>(
+        __props,
+        "fallbackDuration",
+        undefined,
+        false,
       );
     let waveActive = derived(() => playing.value && wavySeekStore.enabled);
-    let duration = state(0);
+    // What the element reports (Infinity/NaN for header-less WebM),
+    // and the usable value everything else reads.
+    let mediaDuration = state(0);
+    let duration = derived(() =>
+      resolveDuration(mediaDuration.value, fallbackDuration.value),
+    );
     let buffered = state(0);
     let rate = state(1);
     let smoothTime = state(0);
@@ -136,7 +160,7 @@ export default function AudioPlayer(
       src.value;
       currentTime.value = 0;
       smoothTime.value = 0;
-      duration.value = 0;
+      mediaDuration.value = 0;
       buffered.value = 0;
       playing.value = false;
     });
@@ -256,8 +280,11 @@ export default function AudioPlayer(
         // initiate itself: the browser's own natural end-of-track. Ramping
         // down over the last ~30ms as playback approaches the real end
         // keeps that abrupt hardware-stream stop from producing a click.
-        if (duration.value > 0) {
-          const remaining = duration.value - smoothTime.value;
+        // Only against the element's real duration: the stored fallback is
+        // approximate, fading on it could silence the real ending.
+        const realDuration = resolveDuration(mediaDuration.value);
+        if (realDuration > 0) {
+          const remaining = realDuration - smoothTime.value;
           audioEl.value!.volume =
             remaining < endFadeSec
               ? gain.value * Math.max(0, remaining / endFadeSec)
@@ -268,10 +295,14 @@ export default function AudioPlayer(
       return () => cancelAnimationFrame(frame);
     });
     let playedPct = derived(() =>
-      duration.value ? (smoothTime.value / duration.value) * 100 : 0,
+      duration.value
+        ? Math.min(100, (smoothTime.value / duration.value) * 100)
+        : 0,
     );
     let bufferedPct = derived(() =>
-      duration.value ? (buffered.value / duration.value) * 100 : 0,
+      duration.value
+        ? Math.min(100, (buffered.value / duration.value) * 100)
+        : 0,
     );
     // The inactive segment only spans from the handle to the end (Material 3
     // Expressive's split track), so the buffered stop has to be re-expressed
@@ -321,14 +352,41 @@ export default function AudioPlayer(
     function cycleRate() {
       const next = RATES[(RATES.indexOf(rate.value) + 1) % RATES.length];
       rate.value = next;
-      if (audioEl.value) audioEl.value.playbackRate = next;
+      applyRate();
     }
+    // Loading a new src resets the element's playbackRate to
+    // defaultPlaybackRate, so set both, and re-apply once metadata loads:
+    // otherwise switching recordings silently plays at 1x while the button
+    // still shows 1.5x/2x.
+    function applyRate() {
+      const el = audioEl.value;
+      if (!el) return;
+      el.defaultPlaybackRate = rate.value;
+      if (el.playbackRate !== rate.value) el.playbackRate = rate.value;
+    }
+    reactiveEffect(() => {
+      void src.value;
+      void rate.value;
+      applyRate();
+    });
     let trackEl = state<HTMLDivElement | undefined>();
     let dragging = state(false);
     let volumePopoverOpen = state(false);
     function seekTo(value: number) {
-      const clamped = Math.max(0, Math.min(duration.value, value));
-      if (audioEl.value) audioEl.value.currentTime = clamped;
+      if (!Number.isFinite(value)) return;
+      // Unknown length (0): only clamp at the start rather than pinning
+      // every seek to 0.
+      const clamped =
+        duration.value > 0
+          ? Math.max(0, Math.min(duration.value, value))
+          : Math.max(0, value);
+      if (audioEl.value) {
+        try {
+          audioEl.value.currentTime = clamped;
+        } catch {
+          // Not seekable yet (no metadata), nothing to move.
+        }
+      }
       currentTime.value = clamped;
       // smoothTime otherwise only self-updates while playing (via the rAF
       // loop below); without this, seeking/skipping while paused silently
@@ -398,11 +456,12 @@ export default function AudioPlayer(
               () => (currentTime.value = audioEl.value?.currentTime ?? 0),
             )}
             onLoadedMetadata={eventHandler(() => {
-              duration.value = audioEl.value?.duration ?? 0;
+              mediaDuration.value = audioEl.value?.duration ?? 0;
+              applyRate();
               updateBuffered();
             })}
             onDurationChange={eventHandler(
-              () => (duration.value = audioEl.value?.duration ?? 0),
+              () => (mediaDuration.value = audioEl.value?.duration ?? 0),
             )}
             onProgress={eventHandler(updateBuffered)}
           ></audio>{" "}
@@ -575,7 +634,9 @@ export default function AudioPlayer(
                 {" "}
                 {showTotalTime.value
                   ? formatTime(duration.value)
-                  : `-${formatTime(Math.max(0, duration.value - currentTime.value))}`}{" "}
+                  : duration.value > 0
+                    ? `-${formatTime(Math.max(0, duration.value - currentTime.value))}`
+                    : formatTime(currentTime.value)}{" "}
               </span>{" "}
             </div>{" "}
             <div

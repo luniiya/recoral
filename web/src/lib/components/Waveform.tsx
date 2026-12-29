@@ -12,6 +12,30 @@ import {
   elementRef,
   textValue,
 } from "$lib/reactivity";
+// One normalised (0..1) peak per bar of `samplesPerBar` samples. Plain
+// loops, no Math.max(...array) spread (that overflows the call stack on
+// long recordings). Exported for tests.
+export function computePeaks(
+  channelData: ArrayLike<number>,
+  samplesPerBar: number,
+): Float32Array {
+  const per = Math.max(1, Math.floor(samplesPerBar));
+  const barCount = Math.ceil(channelData.length / per);
+  const raw = new Float32Array(barCount);
+  let max = 0.0001;
+  for (let i = 0; i < barCount; i++) {
+    const end = Math.min(channelData.length, (i + 1) * per);
+    let peak = 0;
+    for (let j = i * per; j < end; j++) {
+      const abs = Math.abs(channelData[j]);
+      if (abs > peak) peak = abs;
+    }
+    raw[i] = peak;
+    if (peak > max) max = peak;
+  }
+  for (let i = 0; i < barCount; i++) raw[i] /= max;
+  return raw;
+}
 interface Props {
   src: string;
   currentTime?: number;
@@ -48,42 +72,40 @@ export default function Waveform(
     let loading = state(true);
     let viewportWidth = state(0);
     let zoom = state(1.6);
-    async function loadWaveform(url: string) {
+    // Bumped per load, so a slow decode for a recording the user already
+    // switched away from can never overwrite the current one's waveform.
+    let generation = 0;
+    async function loadWaveform(url: string, signal: AbortSignal) {
+      const id = ++generation;
+      const current = () => id === generation && !signal.aborted;
       loading.value = true;
       peaks.value = new Float32Array(0);
       try {
-        const res = await fetch(url, { credentials: "include" });
+        const res = await fetch(url, { credentials: "include", signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const arrayBuffer = await res.arrayBuffer();
+        if (!current()) return;
         // Offline at 8 kHz: a waveform needs no more, it's ~6x less memory
         // than the realtime context's 48 kHz, and it never touches the
-        // audio device.
+        // audio device (so there's no realtime AudioContext to close).
         const ctx = new OfflineAudioContext(1, 1, 8000);
         const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-        const channelData = audioBuffer.getChannelData(0);
-        const samplesPerBar = Math.max(1, Math.floor(BAR_DURATION * audioBuffer.sampleRate));
-        const barCount = Math.max(1, Math.ceil(channelData.length / samplesPerBar));
-        const raw = new Float32Array(barCount);
-        let max = 0.0001;
-        for (let i = 0; i < barCount; i++) {
-          const end = Math.min(channelData.length, (i + 1) * samplesPerBar);
-          let peak = 0;
-          for (let j = i * samplesPerBar; j < end; j++) {
-            const abs = Math.abs(channelData[j]);
-            if (abs > peak) peak = abs;
-          }
-          raw[i] = peak;
-          if (peak > max) max = peak;
-        }
-        for (let i = 0; i < barCount; i++) raw[i] /= max;
-        peaks.value = raw;
+        if (!current()) return;
+        const result = computePeaks(
+          audioBuffer.getChannelData(0),
+          Math.max(1, Math.floor(BAR_DURATION * audioBuffer.sampleRate)),
+        );
+        if (current()) peaks.value = result;
       } catch {
-        peaks.value = new Float32Array(0);
+        if (current()) peaks.value = new Float32Array(0);
       } finally {
-        loading.value = false;
+        if (id === generation) loading.value = false;
       }
     }
     reactiveEffect(() => {
-      loadWaveform(src.value);
+      const controller = new AbortController();
+      void loadWaveform(src.value, controller.signal);
+      return () => controller.abort();
     });
     let smoothTime = state(0);
     reactiveEffect(() => {

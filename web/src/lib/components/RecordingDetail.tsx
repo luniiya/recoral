@@ -169,9 +169,47 @@ export default function RecordingDetail(
             transcribeError.value = result.error;
         });
     }
+    // navigator.clipboard only exists on secure origins (HTTPS/localhost),
+    // so over plain HTTP fall back to the legacy selection + execCommand
+    // copy, and say so if even that's refused instead of failing silently.
+    function legacyCopy(text: string) {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try {
+        return document.execCommand("copy");
+      } catch {
+        return false;
+      } finally {
+        area.remove();
+      }
+    }
     async function copyTranscript() {
-      if (!recording.value.transcript) return;
-      await navigator.clipboard.writeText(recording.value.transcript);
+      const text = recording.value.transcript;
+      if (!text) return;
+      let ok = false;
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          ok = true;
+        } catch {
+          ok = legacyCopy(text);
+        }
+      } else {
+        ok = legacyCopy(text);
+      }
+      if (!ok) {
+        toastStore.error(
+          window.isSecureContext
+            ? "Couldn't copy the transcript"
+            : "Couldn't copy: the clipboard needs HTTPS. Select the text to copy it instead.",
+        );
+        return;
+      }
       copied.value = true;
       if (copyTimeout) clearTimeout(copyTimeout);
       copyTimeout = setTimeout(() => (copied.value = false), 1500);
@@ -1411,6 +1449,7 @@ export default function RecordingDetail(
               <AudioPlayer
                 src={recordingsStore.audioUrl(recording.value.id)}
                 title={recordingDisplayTitle(recording.value)}
+                fallbackDuration={recording.value.durationSeconds}
                 currentTime={playbackTime.value}
                 onCurrentTimeChange={(__value) => {
                   playbackTime.value = __value;

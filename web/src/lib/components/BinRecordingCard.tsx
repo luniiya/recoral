@@ -182,6 +182,7 @@ export default function BinRecordingCard(
               <AudioPlayer
                 src={recordingsStore.audioUrl(recording.value.id)}
                 title={recordingDisplayTitle(recording.value)}
+                fallbackDuration={recording.value.durationSeconds}
                 showTotalTime={true}
                 hideVolumeControl={true}
               />{" "}

@@ -48,6 +48,10 @@ export default function LiveWaveform(
           }
         ).webkitAudioContext
       )();
+      // Safari (and Chrome without a recent user gesture) can create the
+      // context suspended, which leaves the analyser reading silence and
+      // the waveform flat for the whole take.
+      if (audioCtx.state === "suspended") void audioCtx.resume().catch(() => {});
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
@@ -67,7 +71,7 @@ export default function LiveWaveform(
       return () => {
         cancelAnimationFrame(frame);
         source.disconnect();
-        audioCtx.close();
+        if (audioCtx.state !== "closed") void audioCtx.close().catch(() => {});
       };
     });
     reactiveEffect(() => {
