@@ -1,4 +1,7 @@
-import { state } from "$lib/reactivity";
+import { currentAccount, onAccountChange } from "./auth";
+import { accountKey, type Account } from "./localCache";
+import { onboarding } from "./onboarding";
+import { derived, state } from "$lib/reactivity";
 import { Filesystem } from "@capacitor/filesystem";
 import { localDb } from "./localDb";
 // Local-first recording queue (mobile only): a recording made offline (or
@@ -8,6 +11,9 @@ import { localDb } from "./localDb";
 // (RecorderService writes to getFilesDir(), not cache), this just tracks the
 // metadata needed to upload it later and to show it in the list meanwhile.
 export interface PendingRecording {
+  // Missing fields mean unknown legacy ownership. Only explicit nulls are offline.
+  serverUrl?: string | null;
+  userId?: string | null;
   localId: string;
   filePath: string;
   mimeType: string;
@@ -60,9 +66,61 @@ let lastRemap = state<{
   from: string;
   to: string;
 } | null>(null);
+export function isOfflineItem(item: PendingRecording) {
+  return item.serverUrl === null && item.userId === null;
+}
+export function belongsTo(item: PendingRecording, account: Account) {
+  return item.serverUrl === account.serverUrl && item.userId === account.userId;
+}
+const visible = derived(() => {
+  const account = currentAccount();
+  return pending.value.filter((item) =>
+    account ? belongsTo(item, account) : onboarding.isOffline && isOfflineItem(item),
+  );
+});
+const visibleFiles = derived(() => {
+  const account = currentAccount();
+  if (!account) return {};
+  const prefix = accountKey(account);
+  return Object.fromEntries(Object.entries(localFiles.value)
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([key, path]) => [key.slice(prefix.length), path]));
+});
+
+// Bind the entire offline library before the first upload, including items
+// behind a network failure. They must never follow a subsequent login.
+let claiming = Promise.resolve();
+let initialOwner: Account | null = null;
+let initPromise: Promise<void> | null = null;
+function claimOffline(account: Account) {
+  const changed: PendingRecording[] = [];
+  pending.value = pending.value.map((item) => {
+    if (!isOfflineItem(item)) return item;
+    const owned = { ...item, ...account };
+    changed.push(owned);
+    return owned;
+  });
+  if (changed.length) {
+    initialOwner = account;
+    claiming = localDb.savePending(changed);
+    void claiming.catch(() => {
+      // Retry the ownership write before allowing a future flush.
+      initPromise = null;
+      claiming = Promise.resolve();
+    });
+  }
+}
+onAccountChange(() => {
+  lastRemap.value = null;
+  uploadingId.value = null;
+  const account = currentAccount();
+  if (account) {
+    initialOwner ??= account;
+    claimOffline(account);
+  }
+});
 // Loads the phone's library from SQLite (localDb.ts). Every change after
 // this is written row by row as it happens.
-let initPromise: Promise<void> | null = null;
 function init(): Promise<void> {
   if (!initPromise) {
     initPromise = (async () => {
@@ -71,6 +129,8 @@ function init(): Promise<void> {
         localDb.localFiles(),
       ]);
       pending.value = items;
+      const account = initialOwner ?? currentAccount();
+      if (account) claimOffline(account);
       localFiles.value = files;
       await purgeExpiredTrash();
     })().catch((err) => {
@@ -78,7 +138,7 @@ function init(): Promise<void> {
       initPromise = null;
     });
   }
-  return initPromise;
+  return initPromise.then(() => claiming);
 }
 // Same 30-day bin as the server, for recordings that only live here.
 async function purgeExpiredTrash() {
@@ -89,10 +149,14 @@ async function purgeExpiredTrash() {
   for (const item of expired) await remove(item.localId);
 }
 async function add(
-  entry: Omit<PendingRecording, "localId">,
+  entry: Omit<PendingRecording, "localId" | "serverUrl" | "userId">,
 ): Promise<PendingRecording> {
+  const account = currentAccount();
+  const ownership = account ?? (onboarding.isOffline ? { serverUrl: null, userId: null } : {});
+  await init();
   const item: PendingRecording = {
     ...entry,
+    ...ownership,
     localId: `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
   };
   pending.value = [item, ...pending.value];
@@ -123,7 +187,7 @@ function updateMetaMany(
   if (localIds.length === 0) return;
   const changed: PendingRecording[] = [];
   pending.value = pending.value.map((p) => {
-    if (!localIds.includes(p.localId)) return p;
+    if (!localIds.includes(p.localId) || !visible.value.includes(p)) return p;
     const next = { ...p, ...updates(p) };
     changed.push(next);
     return next;
@@ -138,16 +202,25 @@ function setUploading(localId: string | null) {
 // right there, so it becomes a "both" (local-and-synced) entry under its
 // real server id instead of just disappearing from local storage.
 async function markSynced(localId: string, serverId: string, filePath: string) {
+  const account = currentAccount();
+  if (!account) return;
+  const key = accountKey(account) + serverId;
   pending.value = pending.value.filter((p) => p.localId !== localId);
-  localFiles.value = { ...localFiles.value, [serverId]: filePath };
+  localFiles.value = { ...localFiles.value, [key]: filePath };
   lastRemap.value = { from: localId, to: serverId };
-  await localDb.markSynced(localId, serverId, filePath);
+  await localDb.markSynced(localId, key, filePath);
 }
 function cacheLocalFile(serverId: string, filePath: string) {
+  const account = currentAccount();
+  if (!account) return;
+  serverId = accountKey(account) + serverId;
   localFiles.value = { ...localFiles.value, [serverId]: filePath };
   void localDb.saveLocalFile(serverId, filePath);
 }
 function removeLocalFile(serverId: string) {
+  const account = currentAccount();
+  if (!account) return;
+  serverId = accountKey(account) + serverId;
   if (!(serverId in localFiles.value)) return;
   const next = { ...localFiles.value };
   delete next[serverId];
@@ -156,10 +229,13 @@ function removeLocalFile(serverId: string) {
 }
 export const outboxStore = {
   get pending() {
-    return pending.value;
+    return visible.value;
   },
   get localFiles() {
-    return localFiles.value;
+    return visibleFiles.value;
+  },
+  get hasLocalTags() {
+    return visible.value.some((item) => item.tagIds?.some((id) => id.startsWith("local-tag-")));
   },
   get uploadingId() {
     return uploadingId.value;

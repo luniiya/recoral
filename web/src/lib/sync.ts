@@ -2,8 +2,9 @@ import { Filesystem } from "@capacitor/filesystem";
 import type { Tag } from "@recoral/shared";
 import { api } from "./api";
 import { base64ToBlob } from "./base64";
-import { onboarding } from "./onboarding";
-import { outboxStore, type PendingRecording } from "./outbox";
+import { currentAccount } from "./auth";
+import type { Account } from "./localCache";
+import { belongsTo, outboxStore, type PendingRecording } from "./outbox";
 import { isNativePlatform } from "./platform";
 import { recordingsStore } from "./recordings";
 import { tagsStore } from "./tags";
@@ -11,25 +12,23 @@ import { tagsStore } from "./tags";
 // Tags made in offline mode have "local-tag-" ids. Once a server is
 // connected they're matched to the server's tags by name, creating any
 // that don't exist yet, so uploaded recordings keep their tags.
-async function serverTagIdsFor(localIds: string[]): Promise<string[]> {
+async function serverTagIdsFor(account: Account, localIds: string[]): Promise<string[]> {
   const wanted = localIds
     .map((id) => tagsStore.localTags.find((t) => t.id === id))
     .filter((t): t is Tag => !!t && t.trashedAt === null);
   if (wanted.length === 0) return localIds.filter((id) => !id.startsWith("local-tag-"));
-  const res = await api.fetch("/api/tags", { credentials: "include" });
-  if (!res.ok) throw new Error("Couldn't load tags");
+  const res = await request(account, "/api/tags", { credentials: "include" });
   const serverTags: Tag[] = await res.json();
   const ids: string[] = localIds.filter((id) => !id.startsWith("local-tag-"));
   for (const tag of wanted) {
     let match = serverTags.find((t) => t.name === tag.name && t.trashedAt === null);
     if (!match) {
-      const created = await api.fetch("/api/tags", {
+      const created = await request(account, "/api/tags", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
         body: JSON.stringify({ name: tag.name, hue: tag.hue }),
       });
-      if (!created.ok) throw new Error("Couldn't create tag " + tag.name);
       match = (await created.json()) as Tag;
       serverTags.push(match);
     }
@@ -40,109 +39,90 @@ async function serverTagIdsFor(localIds: string[]): Promise<string[]> {
 
 // Favourite / archive / bin / tags set while the recording was only on the
 // phone, applied to the freshly uploaded server copy.
-async function applyLocalState(item: PendingRecording, serverId: string) {
+async function applyLocalState(account: Account, item: PendingRecording, serverId: string) {
   const updates: Record<string, boolean> = {};
   if (item.favorite) updates.favorite = true;
   if (item.archivedAt) updates.archived = true;
   if (item.trashedAt) updates.trashed = true;
   if (Object.keys(updates).length > 0) {
-    const res = await api.fetch(`/api/recordings/${serverId}`, {
+    await request(account, `/api/recordings/${serverId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       credentials: "include",
       body: JSON.stringify(updates),
     });
-    if (!res.ok) throw new Error("Couldn't apply recording state");
   }
-  const tagIds = await serverTagIdsFor(item.tagIds ?? []);
+  const tagIds = await serverTagIdsFor(account, item.tagIds ?? []);
   for (const tagId of tagIds) {
-    const res = await api.fetch(`/api/recordings/${serverId}/tags/${tagId}`, {
+    await request(account, `/api/recordings/${serverId}/tags/${tagId}`, {
       method: "POST",
       credentials: "include",
     });
-    if (!res.ok) throw new Error("Couldn't tag recording");
   }
 }
-// Pushes whatever's in the local outbox to the server, one item at a time,
-// oldest first. Stops the whole pass on the first real failure (network
-// failure or a server rejection like quota) rather than hammering through the
-// rest, since a failure this early usually means the rest will fail the same
-// way too, best-effort per the project's sync model, not a retry-every-item
-// guarantee.
-let flushing = false;
+async function request(account: Account, path: string, init: RequestInit) {
+  if (currentAccount() !== account) throw new Error("Session changed");
+  const response = await api.fetch(path, init);
+  if (!response.ok) throw response;
+  return response;
+}
+
+function permanent(status: number) {
+  return status >= 400 && status < 500 && ![401, 403, 408, 425, 429].includes(status);
+}
+
+// Keep rejected recordings on the phone. Skip them for this pass so a
+// single invalid file can't starve the queue. Stop on transient failures.
+let flushing: Account | null = null;
 async function flush() {
-  // Offline mode keeps everything on the phone, nothing to push.
-  if (!isNativePlatform() || flushing || onboarding.isOffline) return;
-  flushing = true;
+  const account = currentAccount();
+  if (!isNativePlatform() || !account?.serverUrl || !api.token || flushing === account) return;
+  flushing = account;
   let uploadedAny = false;
-  await outboxStore.init();
   try {
+    await outboxStore.init();
     for (const item of [...outboxStore.pending].reverse()) {
+      if (currentAccount() !== account) return;
+      if (!belongsTo(item, account)) continue;
       outboxStore.setUploading(item.localId);
       try {
         const { data } = await Filesystem.readFile({ path: item.filePath });
-        const blob = base64ToBlob(data as string, item.mimeType);
-        const recording = await recordingsStore.addRecording(
-          blob,
+        if (currentAccount() !== account) return;
+        const result = await recordingsStore.uploadRecording(
+          base64ToBlob(data as string, item.mimeType),
           item.title,
           item.durationSeconds,
           item.description,
           item.transcript,
           item.createdAt,
         );
+        if (currentAccount() !== account) return;
+        // A 409 with an existing recording can follow an interrupted upload.
+        const recording = result.recording ?? result.duplicate;
         if (!recording) {
-          // A 409 (content hash already matches something on the server)
-          // isn't a real failure to retry later, the content is already
-          // safely up there, just under a different recording id, e.g.
-          // this same file got uploaded on a previous flush and only the
-          // outbox-clearing step never happened. Reconcile to the
-          // existing recording and keep going instead of breaking the
-          // whole pass here forever: without this, this one stuck item
-          // re-fails on every single future flush (each one starting
-          // from the front of the queue again) and permanently blocks
-          // every real recording queued behind it too.
-          const duplicate = recordingsStore.lastDuplicate;
-          if (duplicate) {
-            // Silently resolved, not a real error from this background
-            // flush's point of view (the recording IS safely on the
-            // server), so don't leave the "X is already in your
-            // library" banner up for something the user never
-            // actually did anything wrong in.
-            recordingsStore.dismissImportError();
-            await applyLocalState(item, duplicate.id);
-            uploadedAny = true;
-            await outboxStore.markSynced(
-              item.localId,
-              duplicate.id,
-              item.filePath,
-            );
-            if (item.trashedAt) await recordingsStore.removeLocalCopies([duplicate.id]);
-            continue;
-          }
+          if (result.status && permanent(result.status)) continue;
           break;
         }
-        await applyLocalState(item, recording.id);
+        await applyLocalState(account, item, recording.id);
+        if (currentAccount() !== account) return;
         uploadedAny = true;
         await outboxStore.markSynced(item.localId, recording.id, item.filePath);
-        // Binned before it was uploaded: it's in the server's bin now, so
-        // like any binned server recording it keeps no phone copy.
+        if (currentAccount() !== account) return;
         if (item.trashedAt) await recordingsStore.removeLocalCopies([recording.id]);
       } catch (err) {
-        console.error(
-          "[sync] Failed to push queued recording, will retry later:",
-          err,
-        );
+        if (currentAccount() !== account) return;
+        if (err instanceof Response && permanent(err.status)) continue;
+        console.error("[sync] Failed to push queued recording, will retry later:", err);
         break;
       } finally {
-        outboxStore.setUploading(null);
+        if (flushing === account) outboxStore.setUploading(null);
       }
     }
   } finally {
-    flushing = false;
+    if (flushing === account) flushing = null;
   }
-  if (uploadedAny) {
-    // Every offline-mode recording is on the server now: its tags are too.
-    if (outboxStore.pending.length === 0) tagsStore.clearLocalTags();
+  if (uploadedAny && currentAccount() === account) {
+    if (!outboxStore.hasLocalTags) tagsStore.clearLocalTags();
     await Promise.all([recordingsStore.load(), tagsStore.load()]);
   }
 }

@@ -6,9 +6,5 @@
     "web",
     "mobile",
     "packages/*"
-  ],
-  "dependencies": {
-    "mobile": "^0.0.1",
-    "web": "^0.0.2"
-  }
+  ]
 }

@@ -4,7 +4,8 @@ import { Capacitor, registerPlugin } from "@capacitor/core";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { api } from "./api";
 import { bulkJobStore } from "./bulkJob";
-import { readLocalCache, writeLocalCache } from "./localCache";
+import { currentAccount, onAccountChange } from "./auth";
+import { accountKey, readLocalCache, writeLocalCache } from "./localCache";
 import { onboarding } from "./onboarding";
 import { outboxStore } from "./outbox";
 import { localDb } from "./localDb";
@@ -33,26 +34,15 @@ function withSyncStatus(r: Recording): DisplayRecording {
 // in SQLite (localDb.ts), which has no 5 MB cap for transcripts.
 const CACHED_RECORDINGS_KEY = "recoral_cached_recordings";
 // Server recordings (offline mode has none, everything is in the outbox).
-let all = state<Recording[]>(
-  onboarding.isOffline || isNativePlatform()
-    ? []
-    : readLocalCache<Recording[]>(CACHED_RECORDINGS_KEY, []),
-);
-let loaded = state(false);
-// Set once a server answer has landed, so the slower-or-faster cache read
-// below never overwrites fresher data.
+const all = state<Recording[]>([]);
+const loaded = state(false);
 let haveServerList = false;
-if (isNativePlatform() && !onboarding.isOffline) {
-  void localDb
-    .serverRecordings()
-    .then((cached) => {
-      if (!haveServerList) all.value = cached;
-    })
-    .catch((err) => console.error("[recordings] cache read failed:", err));
-}
 function saveServerCache(list: Recording[]) {
-  if (isNativePlatform()) void localDb.replaceServerRecordings(list);
-  else writeLocalCache(CACHED_RECORDINGS_KEY, list);
+  const account = currentAccount();
+  if (!account) return;
+  const prefix = accountKey(account);
+  if (isNativePlatform()) void localDb.replaceServerRecordings(prefix, list);
+  else writeLocalCache(CACHED_RECORDINGS_KEY + prefix, list);
 }
 let search = state("");
 // Which fields count as a match, toggleable in the filter panel. Transcript
@@ -87,14 +77,24 @@ let selectedTagIds = state<string[]>([]);
 let dateFrom = state<string | null>(null);
 let dateTo = state<string | null>(null);
 let importError = state<string | null>(null);
-// Set whenever upload() gets a 409 (content-hash match against an existing
-// recording), alongside importError, so a caller that specifically cares
-// about *which* recording it's a duplicate of (the outbox flush, to
-// reconcile a stuck local file to the one already on the server instead of
-// retrying it forever, see sync.ts) can read it right after a failed
-// addRecording() call. Reset at the top of every upload() so a stale value
-// from a previous item's duplicate can't leak onto a later, unrelated failure.
-let lastDuplicate = state<Recording | null>(null);
+onAccountChange(() => {
+  all.value = [];
+  loaded.value = false;
+  haveServerList = false;
+  importError.value = null;
+  clearFilters();
+  setSearch("");
+  const account = currentAccount();
+  if (!account) return;
+  const prefix = accountKey(account);
+  if (!isNativePlatform()) {
+    all.value = readLocalCache<Recording[]>(CACHED_RECORDINGS_KEY + prefix, []);
+    return;
+  }
+  void localDb.serverRecordings(prefix).then((cached) => {
+    if (account === currentAccount() && !haveServerList) all.value = cached;
+  }).catch((err) => console.error("[recordings] cache read failed:", err));
+});
 function pendingAsRecordings(): DisplayRecording[] {
   return outboxStore.pending.map((p) => ({
     id: p.localId,
@@ -172,6 +172,7 @@ async function editError(res: Response, fallback: string): Promise<Error> {
  * version of the editor changed in place; this phone's copy of the old audio
  * is dropped then. */
 async function saveEdits(id: string, edits: RecordingEdits | null, displayTitle?: string): Promise<Recording> {
+  const account = currentAccount();
   const res = await api.fetch(`/api/recordings/${id}/edits`, {
     method: "POST",
     credentials: "include",
@@ -180,6 +181,7 @@ async function saveEdits(id: string, edits: RecordingEdits | null, displayTitle?
   });
   if (!res.ok) throw await editError(res, "Couldn't save the edits");
   const recording: Recording = await res.json();
+  if (account !== currentAccount()) throw new Error("Session changed");
   if (recording.id === id) {
     all.value = all.value.map((r) => (r.id === id ? recording : r));
     if (isNativePlatform()) await removeLocalCopies([id]);
@@ -320,6 +322,7 @@ async function saveToDownloads(id: string, name: string, format: ExportFormat | 
 // app's own internal storage, so it plays back with no network afterwards
 // (audioUrl() above then prefers this local copy automatically).
 async function downloadForOffline(id: string): Promise<void> {
+  const account = currentAccount();
   // api.fetch() already resolves the path against the base URL and attaches
   // the Authorization header itself (it's a real fetch() call, unlike
   // <audio src> which can't attach headers, hence that path's ?token= trick
@@ -331,11 +334,12 @@ async function downloadForOffline(id: string): Promise<void> {
   const base64 = await blobToBase64(blob);
   const ext = extensionForMime(blob.type, "bin");
   const { uri } = await Filesystem.writeFile({
-    path: `recordings/downloaded-${id}.${ext}`,
+    path: `recordings/downloaded-${id}-${crypto.randomUUID()}.${ext}`,
     data: base64,
     directory: Directory.Data,
     recursive: true,
   });
+  if (account !== currentAccount()) return;
   outboxStore.cacheLocalFile(id, uri);
 }
 function stripExtension(filename: string) {
@@ -356,6 +360,8 @@ async function load() {
     loaded.value = true;
     return;
   }
+  const account = currentAccount();
+  if (!account) return;
   try {
     // Bounded, see tags.ts's load() / auth.ts's refresh() for
     // why: an unreachable server otherwise leaves this hanging for however
@@ -365,8 +371,9 @@ async function load() {
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
-      haveServerList = true;
       const list: Recording[] = await res.json();
+      if (account !== currentAccount()) return;
+      haveServerList = true;
       const before = new Map(all.value.map((r) => [r.id, r.audioVersion ?? 0]));
       all.value = list;
       saveServerCache(all.value);
@@ -383,7 +390,7 @@ async function load() {
   } catch {
     // Offline: keep showing whatever was cached from the last successful load.
   } finally {
-    loaded.value = true;
+    if (account === currentAccount()) loaded.value = true;
   }
 }
 async function upload(
@@ -402,7 +409,8 @@ async function upload(
   if (description) form.append("description", description);
   if (transcript) form.append("transcript", transcript);
   if (createdAt) form.append("createdAt", createdAt);
-  lastDuplicate.value = null;
+  const account = currentAccount();
+  if (!account) throw new Error("No active account");
   const res = await api.fetch("/api/recordings", {
     method: "POST",
     credentials: "include",
@@ -410,11 +418,15 @@ async function upload(
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    if (res.status === 409 && body.existing)
-      lastDuplicate.value = body.existing as Recording;
-    return { error: (body.error as string) ?? "Something went wrong" };
+    if (account !== currentAccount()) throw new Error("Session changed");
+    return {
+      status: res.status,
+      duplicate: res.status === 409 ? body.existing as Recording | undefined : undefined,
+      error: (body.error as string) ?? "Something went wrong",
+    };
   }
   const recording: Recording = await res.json();
+  if (account !== currentAccount()) throw new Error("Session changed");
   all.value = [recording, ...all.value];
   return { recording };
 }
@@ -429,6 +441,7 @@ async function importLocally(file: File, durationSeconds: number) {
     directory: Directory.Data,
     recursive: true,
   });
+  if (!onboarding.isOffline) return;
   await outboxStore.add({
     filePath: uri,
     mimeType: file.type || "application/octet-stream",
@@ -440,12 +453,14 @@ async function importLocally(file: File, durationSeconds: number) {
   });
 }
 async function importFiles(files: FileList | File[]) {
+  const account = currentAccount();
   const errors: string[] = [];
   for (const file of Array.from(files)) {
     if (!file.type.startsWith("audio/")) continue;
     const objectUrl = URL.createObjectURL(file);
     const durationSeconds = await readDuration(objectUrl);
     URL.revokeObjectURL(objectUrl);
+    if (account !== currentAccount()) return;
     if (onboarding.isOffline && isNativePlatform()) {
       try {
         await importLocally(file, durationSeconds);
@@ -462,6 +477,7 @@ async function importFiles(files: FileList | File[]) {
     );
     if (result.error) errors.push(result.error);
   }
+  if (account !== currentAccount()) return;
   if (errors.length > 0) {
     importError.value =
       errors.length === 1
@@ -469,14 +485,14 @@ async function importFiles(files: FileList | File[]) {
         : `${errors.length} files weren't imported`;
   }
 }
-async function addRecording(
+async function uploadRecording(
   blob: Blob,
   title: string,
   durationSeconds: number,
   description?: string,
   transcript?: string | null,
   createdAt?: string,
-): Promise<Recording | null> {
+) {
   // Filename extension matters server-side (extensionFor() in recordings.ts
   // prefers it over the blob's own MIME type), so a hardcoded .webm here
   // would mislabel native recordings, which are real .m4a/AAC content.
@@ -487,7 +503,7 @@ async function addRecording(
   // conventionally implies a video-capable container even though the box
   // format is technically identical.
   const ext = extensionForMime(blob.type, "webm");
-  const result = await upload(
+  return upload(
     blob,
     `recording.${ext}`,
     title,
@@ -496,6 +512,11 @@ async function addRecording(
     transcript,
     createdAt,
   );
+}
+async function addRecording(...args: Parameters<typeof uploadRecording>): Promise<Recording | null> {
+  const account = currentAccount();
+  const result = await uploadRecording(...args);
+  if (account !== currentAccount()) return null;
   if (result.error) {
     importError.value = result.error;
     return null;
@@ -515,6 +536,7 @@ async function patch(
     trashed: boolean;
   }>,
 ) {
+  const account = currentAccount();
   // Favorite/archive/trash need a recording that actually exists server-side.
   // Title/description on a still-local one are handled by their own
   // functions below before ever reaching here.
@@ -527,6 +549,7 @@ async function patch(
   });
   if (res.ok) {
     const updated: Recording = await res.json();
+    if (account !== currentAccount()) return;
     all.value = all.value.map((r) => (r.id === id ? updated : r));
   }
 }
@@ -570,11 +593,13 @@ function restore(id: string) {
   patch(id, { trashed: false });
 }
 async function deleteForever(id: string) {
+  const account = currentAccount();
   if (isLocalId(id)) {
     await outboxStore.remove(id);
     return;
   }
   await removeLocalCopies([id]);
+  if (account !== currentAccount()) return;
   all.value = all.value.filter((r) => r.id !== id);
   await api.fetch(`/api/recordings/${id}`, {
     method: "DELETE",
@@ -585,8 +610,10 @@ async function deleteForever(id: string) {
 // untouched, playback streams it from then on. Ids without a local copy are
 // skipped.
 async function removeLocalCopies(ids: string[]) {
+  const account = currentAccount();
   const withCopy = ids.filter((id) => outboxStore.localFiles[id]);
   for (const id of withCopy) {
+    if (account !== currentAccount()) return;
     const path = outboxStore.localFiles[id];
     outboxStore.removeLocalFile(id);
     try {
@@ -792,12 +819,14 @@ async function toggleRecordingTag(recordingId: string, tagId: string) {
 // Used to poll a single recording while its transcript is pending/processing
 // (see RecordingDetail.tsx), rather than re-fetching the whole list.
 async function refreshOne(id: string) {
+  const account = currentAccount();
   if (isLocalId(id)) return;
   const res = await api.fetch(`/api/recordings/${id}`, {
     credentials: "include",
   });
   if (!res.ok) return;
   const updated: Recording = await res.json();
+  if (account !== currentAccount()) return;
   all.value = all.value.map((r) => (r.id === id ? updated : r));
 }
 // "Retranscribe > On this phone": runs the on-device Whisper over the
@@ -807,6 +836,7 @@ async function refreshOne(id: string) {
 // `phoneTranscription` drives the progress shown in the detail panel.
 let phoneTranscription = state<{ id: string; progress: number } | null>(null);
 async function transcribeOnDevice(id: string): Promise<{ error?: string }> {
+  const account = currentAccount();
   if (phoneTranscription.value) {
     return { error: "Another recording is already being transcribed" };
   }
@@ -827,6 +857,7 @@ async function transcribeOnDevice(id: string): Promise<{ error?: string }> {
     }
     if (!path) return { error: "Couldn't get this recording's audio" };
     const { transcript } = await RecoralRecorder.transcribeFile({ path });
+    if (account !== currentAccount()) return {};
     const text = transcript.trim();
     if (!text) return { error: "No speech was found in this recording" };
     if (isLocalId(id)) {
@@ -841,6 +872,7 @@ async function transcribeOnDevice(id: string): Promise<{ error?: string }> {
     });
     if (!res.ok) return { error: "Couldn't save the transcript to the server" };
     const updated = (await res.json()) as Recording;
+    if (account !== currentAccount()) return {};
     all.value = all.value.map((r) => (r.id === id ? updated : r));
     return {};
   } catch (err) {
@@ -859,6 +891,7 @@ function cancelOnDeviceTranscription() {
 async function retryTranscription(id: string): Promise<{
   error?: string;
 }> {
+  const account = currentAccount();
   if (isLocalId(id)) return {};
   const res = await api.fetch(`/api/recordings/${id}/transcribe`, {
     method: "POST",
@@ -868,6 +901,7 @@ async function retryTranscription(id: string): Promise<{
     const body = await res.json().catch(() => ({}));
     return { error: (body.error as string) ?? "Something went wrong" };
   }
+  if (account !== currentAccount()) return {};
   all.value = all.value.map((r) =>
     r.id === id ? { ...r, transcriptStatus: "pending" } : r,
   );
@@ -911,6 +945,7 @@ function setTagFilter(tagId: string) {
 // whole time this is in flight, so there's no rush.
 const SEARCH_DEBOUNCE_MS = 300;
 async function searchServer(query: string, fields: SearchFields) {
+  const account = currentAccount();
   try {
     const params = new URLSearchParams({
       q: query,
@@ -924,6 +959,7 @@ async function searchServer(query: string, fields: SearchFields) {
     });
     if (!res.ok) return;
     const results: Recording[] = await res.json();
+    if (account !== currentAccount()) return;
     // The query or field toggles could've changed again while this was in
     // flight; only apply it if it's still the exact combination currently
     // active.
@@ -1021,9 +1057,7 @@ export const recordingsStore = {
   get importError() {
     return importError.value;
   },
-  get lastDuplicate() {
-    return lastDuplicate.value;
-  },
+  uploadRecording,
   get loaded() {
     return loaded.value;
   },

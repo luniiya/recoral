@@ -5,10 +5,16 @@ import { state } from "$lib/reactivity";
 // phone's CPU/battery, not a property of the user. Defaults to on. Read
 // lazily on each access so there's no init() call to forget.
 const STORAGE_KEY = "recoral-live-transcription";
-let enabled = state(localStorage.getItem(STORAGE_KEY) !== "false");
+let enabled = state(
+  typeof localStorage !== "undefined"
+    ? localStorage.getItem(STORAGE_KEY) !== "false"
+    : true,
+);
 function set(value: boolean) {
   enabled.value = value;
-  localStorage.setItem(STORAGE_KEY, String(value));
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(STORAGE_KEY, String(value));
+  }
 }
 export const liveTranscriptionPreference = {
   get enabled() {
