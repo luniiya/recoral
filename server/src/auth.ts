@@ -6,7 +6,7 @@ import {
 	type SessionSummary,
 	type User
 } from "@recoral/shared";
-import { unlinkSync } from "node:fs";
+import { removeFiles } from "./recordingFiles";
 import { db } from "./db";
 import { getSettings } from "./settings";
 
@@ -166,7 +166,8 @@ export async function register(
 	password: string,
 	email: string | null,
 	accentHue = DEFAULT_ACCENT_HUE,
-	userAgent: string | null = null
+	userAgent: string | null = null,
+	setupToken?: string
 ): Promise<{ user: User; token: string }> {
 	if (!username) throw new Error("Username is required");
 	if (!isValidUsername(username)) {
@@ -200,6 +201,10 @@ export async function register(
 		.transaction(() => {
 			const { count } = db.query<{ count: number }, []>("SELECT COUNT(*) as count FROM users").get()!;
 			const first = count === 0;
+			const requiredToken = process.env.RECORAL_SETUP_TOKEN;
+			if (first && requiredToken && setupToken !== requiredToken) {
+				throw new Error("Invalid or missing setup token");
+			}
 			db.run(
 				"INSERT INTO users (id, username, email, password_hash, created_at, accent_hue, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
 				[id, username, email, passwordHash, createdAt, hue, first ? 1 : 0]
@@ -487,20 +492,13 @@ export async function adminCreateUser(
 	return toUser(db.query<UserRow, [string]>("SELECT * FROM users WHERE id = ?").get(id)!);
 }
 
-// Cascades by hand since bun:sqlite doesn't have foreign keys turned on:
-// audio files off disk, then recording_tags/recordings/tags/sessions rows,
-// then the user row itself.
 export function deleteUser(userId: string): void {
 	const recordings = db
-		.query<{ file_path: string }, [string]>("SELECT file_path FROM recordings WHERE user_id = ?")
+		.query<{ file_path: string; original_path: string | null }, [string]>(
+			"SELECT file_path, original_path FROM recordings WHERE user_id = ?"
+		)
 		.all(userId);
-	for (const recording of recordings) {
-		try {
-			unlinkSync(recording.file_path);
-		} catch {
-			// already gone, nothing to clean up
-		}
-	}
+	for (const recording of recordings) removeFiles(recording);
 
 	db.run("DELETE FROM recording_tags WHERE recording_id IN (SELECT id FROM recordings WHERE user_id = ?)", [userId]);
 	db.run("DELETE FROM recordings WHERE user_id = ?", [userId]);

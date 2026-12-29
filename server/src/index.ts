@@ -1,3 +1,4 @@
+import { RecordingFileError } from "./recordingFiles";
 import { latestRelease, startUpdateChecks } from "./updates";
 import { APP_VERSION, isValidUsername, type ExportFormat, type StorageFormat, type TranscriptionModel } from "@recoral/shared";
 import { tmpdir } from "node:os";
@@ -114,7 +115,8 @@ async function readRegisterBody(req: Request) {
 	// is all enforced inside register() itself, the single source of truth,
 	// no need to duplicate any of that check here.
 
-	return { username, email, password, accentHue };
+	const setupToken = typeof body.setupToken === "string" ? body.setupToken : undefined;
+	return { username, email, password, accentHue, setupToken };
 }
 
 async function readLoginBody(req: Request) {
@@ -158,6 +160,7 @@ function authErrorResponse(err: unknown) {
 	// shows up in the terminal running the server instead of silently
 	// surfacing to the client as a generic 401/400.
 	console.error(err);
+	if (err instanceof RecordingFileError) return Response.json({ error: err.message }, { status: 500 });
 	return null;
 }
 
@@ -275,13 +278,14 @@ const server = Bun.serve({
 					if (!getSettings().signupEnabled) {
 						return Response.json({ error: "Sign ups are currently disabled" }, { status: 403 });
 					}
-					const { username, email, password, accentHue } = await readRegisterBody(req);
+					const { username, email, password, accentHue, setupToken } = await readRegisterBody(req);
 					const { user, token } = await register(
 						username,
 						password,
 						email,
 						accentHue,
-						req.headers.get("user-agent")
+						req.headers.get("user-agent"),
+						setupToken
 					);
 					return Response.json({ ...user, token }, { headers: { "Set-Cookie": sessionCookie(token) } });
 				} catch (err) {
@@ -365,6 +369,7 @@ const server = Bun.serve({
 					await deleteOwnAccount(user.id, currentPassword);
 					return new Response(null, { status: 204, headers: { "Set-Cookie": clearSessionCookie() } });
 				} catch (err) {
+					if (err instanceof RecordingFileError) return authErrorResponse(err)!;
 					if (err instanceof UnauthorizedError) return new Response(null, { status: 401 });
 					return Response.json({ error: (err as Error).message }, { status: 400 });
 				}

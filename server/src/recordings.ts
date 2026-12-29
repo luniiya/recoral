@@ -1,6 +1,7 @@
+import { removeFiles, RecordingFileError } from "./recordingFiles";
 import { cleanEdits, type Recording, type RecordingEdits, type TranscriptStatus } from "@recoral/shared";
-import { mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
-import { audioMimeForExtension, convertAudioFile, formatInfo, isAlreadyFormat, isServableAudioMime, probeDurationSeconds, renderEdits, renderEffectsPreview } from "./audioExport";
+import { mkdirSync, renameSync, rmSync } from "node:fs";
+import { audioMimeForExtension, remuxWebM, convertAudioFile, formatInfo, isAlreadyFormat, isServableAudioMime, probeDurationSeconds, renderEdits, renderEffectsPreview } from "./audioExport";
 import { db } from "./db";
 import { broadcast } from "./realtime";
 import { getSettings } from "./settings";
@@ -232,7 +233,7 @@ export function findByHash(userId: string, hash: string): Recording | null {
 // The duplicate check hashes the *uploaded* bytes, not the converted file,
 // so re-uploading the same file is still recognized.
 //
-// If ffmpeg can't read an audio upload it's kept as uploaded rather than
+// If ffmpeg can't read a non-WebM audio upload it's kept as uploaded rather than
 // rejected: a phone's outbox would otherwise retry a rejected upload forever.
 // That only applies to files that are audio by name or type (everything the
 // phone records is); anything else is refused, and a kept file is always
@@ -252,7 +253,11 @@ async function storeInLibraryFormat(
 	const keptMimeType =
 		audioMimeForExtension(uploadExt) ?? (isServableAudioMime(uploadMimeType) ? uploadMimeType.split(";")[0]!.trim().toLowerCase() : null);
 	if (!keptMimeType) throw new NotAudioError();
-	if (isAlreadyFormat(`x.${uploadExt}`, uploadMimeType, format)) {
+	// Browser MediaRecorder streams may lack duration and cues. Never keep
+	// those bytes unchanged, even if the filename or MIME type is misleading.
+	const webm = uploadExt === "webm" || /^(audio|video)\/webm\b/i.test(uploadMimeType)
+		|| (buffer.byteLength >= 4 && new DataView(buffer).getUint32(0) === 0x1a45dfa3);
+	if (!webm && isAlreadyFormat(`x.${uploadExt}`, uploadMimeType, format)) {
 		await Bun.write(finalPath, buffer);
 		return { path: finalPath, mimeType: target.mimeType, sizeBytes: buffer.byteLength };
 	}
@@ -260,14 +265,25 @@ async function storeInLibraryFormat(
 	await Bun.write(uploadPath, buffer);
 	try {
 		await convertAudioFile(uploadPath, finalPath, format);
-		rmSync(uploadPath, { force: true });
 		return { path: finalPath, mimeType: target.mimeType, sizeBytes: Bun.file(finalPath).size };
 	} catch (err) {
-		console.error(`[storage] Couldn't convert recording ${id} to ${format}, keeping it as uploaded:`, err);
 		rmSync(finalPath, { force: true });
+		if (webm) {
+			const path = `${userDir}/${id}.webm`;
+			try {
+				await remuxWebM(uploadPath, path);
+				return { path, mimeType: "audio/webm", sizeBytes: Bun.file(path).size };
+			} catch (remuxError) {
+				rmSync(path, { force: true });
+				throw remuxError;
+			}
+		}
+		console.error(`[storage] Couldn't convert recording ${id} to ${format}, keeping it as uploaded:`, err);
 		const keptPath = `${userDir}/${id}.${uploadExt}`;
 		renameSync(uploadPath, keptPath);
 		return { path: keptPath, mimeType: keptMimeType, sizeBytes: buffer.byteLength };
+	} finally {
+		rmSync(uploadPath, { force: true });
 	}
 }
 
@@ -383,19 +399,14 @@ export function deleteRecording(userId: string, id: string) {
 	broadcast(userId, "recordings");
 }
 
-// "Empty Bin": one request, one transaction, instead of the client looping
-// deleteRecording() once per item (confirmed a real problem: a bin with
-// hundreds of items meant hundreds of individual DELETE requests hammering
-// the server one at a time). File removal stays outside the DB transaction
-// (filesystem writes aren't part of SQLite's atomicity anyway, and a failed
-// unlink is already non-fatal, see deleteRecording above), everything else
-// happens as a single batch.
+// Remove files before committing the batch. A retry tolerates already removed files.
 export function emptyTrashedRecordings(userId: string) {
 	const rows = db
 		.query<RecordingRow, [string]>("SELECT * FROM recordings WHERE user_id = ? AND trashed_at IS NOT NULL")
 		.all(userId);
 	if (rows.length === 0) return;
 
+	for (const row of rows) removeFiles(row);
 	const deleteAll = db.transaction(() => {
 		for (const row of rows) {
 			db.run("DELETE FROM recording_tags WHERE recording_id = ?", [row.id]);
@@ -404,7 +415,6 @@ export function emptyTrashedRecordings(userId: string) {
 	});
 	deleteAll();
 
-	for (const row of rows) removeFiles(row);
 	broadcast(userId, "recordings");
 }
 
@@ -414,7 +424,14 @@ export function purgeExpiredTrash() {
 		.query<RecordingRow, [string]>("SELECT * FROM recordings WHERE trashed_at IS NOT NULL AND trashed_at < ?")
 		.all(cutoff);
 	for (const row of rows) {
-		removeFiles(row);
+		try {
+			removeFiles(row);
+		} catch (err) {
+			if (!(err instanceof RecordingFileError)) throw err;
+			// A failed background purge must not block everyone's library reads.
+			console.error("Could not purge recording", row.id, err);
+			continue;
+		}
 		db.run("DELETE FROM recording_tags WHERE recording_id = ?", [row.id]);
 		db.run("DELETE FROM recordings WHERE id = ?", [row.id]);
 	}
@@ -458,15 +475,6 @@ export function getOriginalAudioFile(userId: string, id: string): { path: string
 	return row.original_path
 		? { path: row.original_path, mimeType: row.original_mime_type ?? row.mime_type }
 		: { path: row.file_path, mimeType: row.mime_type };
-}
-
-function removeFiles(row: RecordingRow) {
-	for (const path of [row.file_path, row.original_path]) {
-		if (!path) continue;
-		try {
-			unlinkSync(path);
-		} catch {}
-	}
 }
 
 // ---- Editing ----------------------------------------------------------------

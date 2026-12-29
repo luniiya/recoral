@@ -390,3 +390,8 @@ export async function renderEffectsPreview(
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
+
+export async function remuxWebM(input: string, output: string) {
+	await ffmpeg(["-i", input, "-map", "0:a:0", "-c", "copy", output]);
+	if (!(await probeDurationSeconds(output))) throw new Error("WebM has no usable duration");
+}
