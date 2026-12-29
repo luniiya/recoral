@@ -25,7 +25,6 @@ import AppearancePage from "./routes/(app)/(bare)/settings/appearance/Page";
 import FeaturesPage from "./routes/(app)/(bare)/settings/features/Page";
 import ExportPage from "./routes/(app)/(bare)/settings/export/Page";
 import ImportPage from "./routes/(app)/(bare)/settings/import/Page";
-import ConfettiTestPage from "./routes/(app)/(bare)/settings/import/confetti-test/Page";
 import SessionsPage from "./routes/(app)/(bare)/settings/sessions/Page";
 import MainLayout from "./routes/(app)/(main)/Layout";
 import RecordingsPage from "./routes/(app)/(main)/Page";
@@ -84,10 +83,6 @@ function Application() {
               <Route path="/settings/features" element={<FeaturesPage />} />
               <Route path="/settings/export" element={<ExportPage />} />
               <Route path="/settings/import" element={<ImportPage />} />
-              <Route
-                path="/settings/import/confetti-test"
-                element={<ConfettiTestPage />}
-              />
               <Route path="/settings/sessions" element={<SessionsPage />} />
             </Route>
             <Route element={<AdminLayout children={() => <Outlet />} />}>

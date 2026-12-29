@@ -13,7 +13,6 @@ const routes = [
   "/settings/appearance",
   "/settings/sessions",
   "/settings/import",
-  "/settings/import/confetti-test",
   "/settings/export",
   "/admin",
   "/admin/users",

@@ -9,6 +9,7 @@ import LiveTranscript from "./LiveTranscript";
 import Tabs from "./Tabs";
 import LiveWaveform from "./LiveWaveform";
 import StatusBarSpacer from "./StatusBarSpacer";
+import ConfirmDialog from "./ConfirmDialog";
 interface Props {
   stream: MediaStream | null;
   amplitude?: number;
@@ -39,6 +40,7 @@ export default function LiveRecordingPanel(
       saving = prop<Props["saving"]>(__props, "saving", undefined, false),
       onStop = prop<Props["onStop"]>(__props, "onStop", undefined, false);
     type LiveTab = "audio" | "transcription" | "voice";
+    let confirmDiscard = state(false);
     let liveTab = state<LiveTab>("audio");
     // Only compute what's on screen: Whisper runs while Transcription is
     // open (and catches up when opened), the voice analysis while Voice is.
@@ -102,7 +104,7 @@ export default function LiveRecordingPanel(
                 )}
               />{" "}
             </div>{" "}
-            {!saving.value ? (
+            {!saving.value && !liveRecordingStore.failedRecording ? (
               <>
                 {" "}
                 <div
@@ -136,7 +138,53 @@ export default function LiveRecordingPanel(
                 .join(" ")}
             >
               {" "}
-              {saving.value ? (
+              {!saving.value && liveRecordingStore.failedRecording ? (
+                <div
+                  role="alert"
+                  className="flex max-w-sm flex-col items-center gap-3 px-6 text-center"
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    className="size-10 text-red-500"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      d="M12 9v4m0 4h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"
+                    />
+                  </svg>
+                  <p className="font-semibold text-gray-900 dark:text-gray-100">
+                    {"Couldn't save this recording"}
+                  </p>
+                  <p className="text-sm text-gray-500 dark:text-gray-400">
+                    {liveRecordingStore.failedRecording.error}{" "}
+                    {"It's still here: retry, or download the audio so it isn't lost."}
+                  </p>
+                  <div className="mt-2 flex flex-wrap justify-center gap-2">
+                    <button
+                      className="rounded-full bg-accent-500 px-4 py-2 text-sm font-medium text-white transition hover:bg-accent-600"
+                      onClick={eventHandler(() => void liveRecordingStore.retrySave())}
+                    >
+                      {"Retry save"}
+                    </button>
+                    <button
+                      className="rounded-full bg-black/5 px-4 py-2 text-sm font-medium text-gray-800 transition hover:bg-black/10 dark:bg-white/10 dark:text-gray-100 dark:hover:bg-white/20"
+                      onClick={eventHandler(() => liveRecordingStore.downloadFailed())}
+                    >
+                      {"Download audio"}
+                    </button>
+                    <button
+                      className="rounded-full px-4 py-2 text-sm font-medium text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10"
+                      onClick={eventHandler(() => (confirmDiscard.value = true))}
+                    >
+                      {"Discard"}
+                    </button>
+                  </div>
+                </div>
+              ) : saving.value ? (
                 <>
                   {" "}
                   <div
@@ -211,7 +259,7 @@ export default function LiveRecordingPanel(
                 </>
               )}{" "}
             </div>{" "}
-            {!saving.value ? (
+            {!saving.value && !liveRecordingStore.failedRecording ? (
               <>
                 {" "}
                 <div
@@ -244,6 +292,20 @@ export default function LiveRecordingPanel(
               </>
             ) : null}{" "}
           </div>
+          {confirmDiscard.value ? (
+            <ConfirmDialog
+              confirmLabel={"Discard"}
+              danger={true}
+              onconfirm={() => {
+                confirmDiscard.value = false;
+                liveRecordingStore.discardFailed();
+              }}
+              onclose={() => (confirmDiscard.value = false)}
+              message={() => (
+                <>{"Discard this recording? It hasn't been saved anywhere and can't be recovered."}</>
+              )}
+            />
+          ) : null}
         </>
       ),
       exposed: {},

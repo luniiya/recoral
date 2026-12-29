@@ -778,7 +778,10 @@ export default function MainLayout(
                       ]
                         .filter(Boolean)
                         .join(" ")}
+                      disabled={liveRecordingStore.starting}
+                      aria-busy={liveRecordingStore.starting}
                       onClick={eventHandler((e) => {
+                        if (liveRecordingStore.starting) return;
                         if (!liveRecordingStore.isRecording) rememberMorphOrigin(e.currentTarget);
                         liveRecordingStore.toggle();
                       })}
@@ -817,6 +820,31 @@ export default function MainLayout(
           ) : null}{" "}
           <BottomNav /> <VimEscapeHandler /> <VimSearchHandler />{" "}
           <BulkJobToast /> <Toast />{" "}
+          {liveRecordingStore.startError ? (
+            <div
+              role="alert"
+              className="fixed top-4 left-1/2 z-50 w-[min(28rem,calc(100vw-2rem))] -translate-x-1/2"
+            >
+              <div className="flex items-start gap-2 rounded-2xl bg-red-600 py-2.5 pr-3 pl-4 text-sm text-white shadow-lg">
+                <span className="min-w-0 flex-1">{liveRecordingStore.startError}</span>
+                <button
+                  aria-label={"Dismiss"}
+                  className="flex size-5 shrink-0 items-center justify-center rounded-full transition hover:bg-white/20"
+                  onClick={eventHandler(() => liveRecordingStore.dismissStartError())}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    className="size-3"
+                  >
+                    <path strokeLinecap="round" d="M5 5l14 14M19 5 5 19" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          ) : null}
           {recordingsStore.importError ? (
             <>
               {" "}

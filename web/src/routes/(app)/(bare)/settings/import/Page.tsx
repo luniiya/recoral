@@ -9,6 +9,7 @@ import {
   Anchor,
   textValue,
   Input,
+  onMount,
 } from "$lib/reactivity";
 import BackButton from "$lib/components/BackButton";
 import Confetti from "$lib/components/Confetti";
@@ -52,6 +53,26 @@ export default function ImportPage(
     let uploadProgress = state(0);
     let job = state<ImportJob | null>(null);
     let pollHandle: ReturnType<typeof setInterval> | null = null;
+    // True while the archive itself is still being sent: closing the tab
+    // then would throw the upload away, so the browser asks first. (Once
+    // the server has it, the import keeps running without this page.)
+    let uploading = state(false);
+    let disposed = false;
+    onMount(() => {
+      disposed = false;
+      const onBeforeUnload = (event: BeforeUnloadEvent) => {
+        if (!uploading.value) return;
+        event.preventDefault();
+        event.returnValue = "";
+      };
+      window.addEventListener("beforeunload", onBeforeUnload);
+      return () => {
+        disposed = true;
+        window.removeEventListener("beforeunload", onBeforeUnload);
+        if (pollHandle) clearInterval(pollHandle);
+        pollHandle = null;
+      };
+    });
     function chooseFormat(chosen: Format) {
       format.value = chosen;
       step.value = "upload";
@@ -108,6 +129,7 @@ export default function ImportPage(
       form.append("file", selectedFile.value);
       const startedAt = Date.now();
       let res: Response;
+      uploading.value = true;
       try {
         res = await api.uploadWithProgress(
           `/api/import/${format.value}`,
@@ -129,6 +151,8 @@ export default function ImportPage(
             : "Upload failed. Check your connection and try again.";
         step.value = "confirm";
         return;
+      } finally {
+        uploading.value = false;
       }
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
@@ -144,6 +168,9 @@ export default function ImportPage(
     function pollJob(jobId: string) {
       uploadLog("poll starting", jobId);
       if (pollHandle) clearInterval(pollHandle);
+      pollHandle = null;
+      // Left the page while the upload was finishing: nothing to show it on.
+      if (disposed) return;
       // Same silent-indefinite-wait failure mode as the upload itself can hit
       // here too, just later: if the connection drops after the job already
       // started, a bare `if (!res.ok) return` polled forever with nothing ever

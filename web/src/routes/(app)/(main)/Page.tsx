@@ -78,7 +78,8 @@ export default function RecordingsPage(
       detailPanelStore.set(
         !!selectedRecording.value ||
           liveRecordingStore.isRecording ||
-          liveRecordingStore.savingRecording,
+          liveRecordingStore.savingRecording ||
+          !!liveRecordingStore.failedRecording,
       );
     });
     reactiveEffect(() => () => detailPanelStore.set(false));
@@ -109,7 +110,8 @@ export default function RecordingsPage(
                   textValue(
                     selectedRecording.value ||
                       liveRecordingStore.isRecording ||
-                      liveRecordingStore.savingRecording
+                      liveRecordingStore.savingRecording ||
+                      !!liveRecordingStore.failedRecording
                       ? "md:w-[26rem] md:shrink-0"
                       : "md:w-full",
                   ),
@@ -157,7 +159,10 @@ export default function RecordingsPage(
                       ]
                         .filter(Boolean)
                         .join(" ")}
+                      disabled={liveRecordingStore.starting}
+                      aria-busy={liveRecordingStore.starting}
                       onClick={eventHandler((e) => {
+                        if (liveRecordingStore.starting) return;
                         if (!liveRecordingStore.isRecording) rememberMorphOrigin(e.currentTarget);
                         liveRecordingStore.toggle();
                       })}
@@ -306,7 +311,8 @@ export default function RecordingsPage(
               ) : null}{" "}
             </div>{" "}
             {liveRecordingStore.isRecording ||
-            liveRecordingStore.savingRecording ? (
+            liveRecordingStore.savingRecording ||
+            !!liveRecordingStore.failedRecording ? (
               <>
                 {" "}
                 <div
@@ -355,6 +361,7 @@ export default function RecordingsPage(
           </div>{" "}
           {!liveRecordingStore.isRecording &&
           !liveRecordingStore.savingRecording &&
+          !liveRecordingStore.failedRecording &&
           !selectedRecording.value &&
           recordingsStore.active.length > 0 ? (
             <>
