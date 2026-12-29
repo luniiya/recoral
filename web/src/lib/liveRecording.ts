@@ -226,7 +226,7 @@ async function saveWeb(blob: Blob, durationSeconds: number, createdAt: string) {
   failedRecording.value = null;
   try {
     if (blob.size === 0) throw new Error("No audio was captured.");
-    const recording = await recordingsStore.addRecording(
+    const result = await recordingsStore.uploadRecording(
       blob,
       title.value,
       durationSeconds,
@@ -237,19 +237,18 @@ async function saveWeb(blob: Blob, durationSeconds: number, createdAt: string) {
     // 409 duplicate: this exact audio is already on the server (e.g. a
     // retry after the first attempt saved but its response was lost), so
     // the take is safe, just open the existing one.
-    const duplicate = recording ? null : recordingsStore.lastDuplicate;
-    if (duplicate) {
+    if (result.duplicate) {
       recordingsStore.dismissImportError();
-      lastRecordingId.value = duplicate.id;
+      lastRecordingId.value = result.duplicate.id;
       return;
     }
-    if (!recording) {
-      const reason = recordingsStore.importError ?? "The server didn't accept it.";
+    if (!result.recording) {
+      const reason = result.error ?? "The server didn't accept it.";
       // Shown in the recording panel instead of the generic import toast.
       recordingsStore.dismissImportError();
       throw new Error(reason);
     }
-    lastRecordingId.value = recording.id;
+    lastRecordingId.value = result.recording.id;
   } catch (err) {
     console.error("[liveRecording] Failed to save recording:", err);
     const message = err instanceof Error && err.message ? err.message : String(err);

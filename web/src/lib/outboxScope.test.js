@@ -36,7 +36,8 @@ const mocks = [
 ];
 afterAll(() => {
   for (const mock of mocks) mock.mockRestore();
-  globalThis.localStorage = previousStorage;
+  if (previousStorage === undefined) delete globalThis.localStorage;
+  else globalThis.localStorage = previousStorage;
 });
 async function login(id, url = "https://one") {
   onboarding.completeWithServer(url);

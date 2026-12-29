@@ -56,7 +56,15 @@ curl -o .env https://raw.githubusercontent.com/luniiya/recoral/main/.env.example
 docker compose up -d
 ```
 
-Then open `http://<your-server-ip-or-domain>:7245` (or whatever port you set in `.env`).
+Open `http://localhost:7245` on the host (or use the port you set in `.env`).
+**The first account becomes admin.** Create yours before exposing the server
+publicly (or set `RECORAL_SETUP_TOKEN` in `.env` to gate initial admin
+registration), then turn off public signup in Admin settings if you want to
+keep registration closed.
+
+**Browser microphone recording requires HTTPS or localhost.** Plain HTTP
+on a LAN IP won't work. For other devices, put Recoral behind Caddy or
+Nginx with a trusted certificate, or use Cloudflare Tunnel or Tailscale Serve.
 
 ### Updating
 
@@ -72,9 +80,21 @@ themselves), so this doesn't touch your data. Pin `RECORAL_VERSION` to a
 specific release tag in `.env` instead of `latest` if you'd rather upgrade
 deliberately than automatically track new releases.
 
-Transcription runs CPU-only by default. If you have a compatible AMD GPU
-(ROCm, gfx1100/gfx1101 tested), see the comments in `docker-compose.yml` for
-the GPU-accelerated variant.
+### GPU transcription
+
+Transcription runs on the CPU by default. For AMD (ROCm) or NVIDIA (CUDA),
+download the hardware profiles next to `docker-compose.yml`:
+
+```bash
+curl -fLO https://raw.githubusercontent.com/luniiya/recoral/main/hwaccel.transcription.yml
+```
+
+In `docker-compose.yml`, switch the transcription image tag to `latest-rocm`
+or `latest-cuda`, uncomment its `extends` block and set `service` to `rocm`
+or `cuda`. CUDA also needs the NVIDIA Container Toolkit on the host.
+Run `docker compose up -d` again.
+
+### Mobile
 
 Android APK builds are attached to each [GitHub release](https://github.com/luniiya/recoral/releases). iOS isn't built yet.
 
