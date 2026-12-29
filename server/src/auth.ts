@@ -6,7 +6,7 @@ import {
 	type SessionSummary,
 	type User
 } from "@recoral/shared";
-import { unlinkSync } from "node:fs";
+import { removeAudio } from "./audioFiles";
 import { db } from "./db";
 import { getSettings } from "./settings";
 
@@ -144,7 +144,8 @@ export async function register(
 	password: string,
 	email: string | null,
 	accentHue = DEFAULT_ACCENT_HUE,
-	userAgent: string | null = null
+	userAgent: string | null = null,
+	setupToken?: string
 ): Promise<{ user: User; token: string }> {
 	if (!username) throw new Error("Username is required");
 	if (!isValidUsername(username)) {
@@ -156,28 +157,34 @@ export async function register(
 
 	if (!email && getSettings().requireEmail) throw new Error("Email is required");
 
-	const existingUsername = db
-		.query<{ id: string }, [string]>("SELECT id FROM users WHERE username = ?")
-		.get(username);
-	if (existingUsername) throw new Error("That username is already taken");
-
-	if (email) {
-		const existingEmail = db.query<{ id: string }, [string]>("SELECT id FROM users WHERE email = ?").get(email);
-		if (existingEmail) throw new Error("An account with that email already exists");
-	}
-
-	const { count } = db.query<{ count: number }, []>("SELECT COUNT(*) as count FROM users").get()!;
-	const isFirstUser = count === 0;
-
 	const id = crypto.randomUUID();
 	const createdAt = new Date().toISOString();
 	const passwordHash = await Bun.password.hash(password);
 	const hue = Math.round(((accentHue % 360) + 360) % 360);
 
-	db.run(
-		"INSERT INTO users (id, username, email, password_hash, created_at, accent_hue, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
-		[id, username, email, passwordHash, createdAt, hue, isFirstUser ? 1 : 0]
-	);
+	const isFirstUser = db.transaction(() => {
+		const existingUsername = db
+			.query<{ id: string }, [string]>("SELECT id FROM users WHERE username = ?")
+			.get(username);
+		if (existingUsername) throw new Error("That username is already taken");
+
+		if (email) {
+			const existingEmail = db.query<{ id: string }, [string]>("SELECT id FROM users WHERE email = ?").get(email);
+			if (existingEmail) throw new Error("An account with that email already exists");
+		}
+
+		const { count } = db.query<{ count: number }, []>("SELECT COUNT(*) as count FROM users").get()!;
+		const isFirstUser = count === 0;
+
+		const required = process.env.RECORAL_SETUP_TOKEN;
+		if (isFirstUser && required && setupToken !== required) throw new Error("Invalid or missing setup token");
+
+		db.run(
+			"INSERT INTO users (id, username, email, password_hash, created_at, accent_hue, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			[id, username, email, passwordHash, createdAt, hue, isFirstUser ? 1 : 0]
+		);
+		return isFirstUser;
+	}).immediate();
 
 	return startSession(
 		{
@@ -426,20 +433,11 @@ export async function adminCreateUser(
 	return toUser(db.query<UserRow, [string]>("SELECT * FROM users WHERE id = ?").get(id)!);
 }
 
-// Cascades by hand since bun:sqlite doesn't have foreign keys turned on:
-// audio files off disk, then recording_tags/recordings/tags/sessions rows,
-// then the user row itself.
 export function deleteUser(userId: string): void {
 	const recordings = db
 		.query<{ file_path: string }, [string]>("SELECT file_path FROM recordings WHERE user_id = ?")
 		.all(userId);
-	for (const recording of recordings) {
-		try {
-			unlinkSync(recording.file_path);
-		} catch {
-			// already gone, nothing to clean up
-		}
-	}
+	for (const recording of recordings) removeAudio(recording.file_path);
 
 	db.run("DELETE FROM recording_tags WHERE recording_id IN (SELECT id FROM recordings WHERE user_id = ?)", [userId]);
 	db.run("DELETE FROM recordings WHERE user_id = ?", [userId]);

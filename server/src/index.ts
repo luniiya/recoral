@@ -2,6 +2,7 @@ import { APP_VERSION, isValidUsername, type TranscriptionModel } from "@recoral/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { AudioRemovalError } from "./audioFiles";
 import { getBulkJob, startBulkJob } from "./bulkJobs";
 import {
 	adminCreateUser,
@@ -67,7 +68,9 @@ async function readRegisterBody(req: Request) {
 	// is all enforced inside register() itself, the single source of truth,
 	// no need to duplicate any of that check here.
 
-	return { username, email, password, accentHue };
+	const setupToken = req.headers.get("setupToken") ?? req.headers.get("X-Setup-Token") ??
+		(typeof body.setupToken === "string" ? body.setupToken : undefined);
+	return { username, email, password, accentHue, setupToken };
 }
 
 async function readLoginBody(req: Request) {
@@ -100,6 +103,7 @@ function authErrorResponse(err: unknown) {
 	// shows up in the terminal running the server instead of silently
 	// surfacing to the client as a generic 401/400.
 	console.error(err);
+	if (err instanceof AudioRemovalError) return Response.json({ error: err.message }, { status: 500 });
 	return null;
 }
 
@@ -110,7 +114,7 @@ function authErrorResponse(err: unknown) {
 // itself has no way to know every mobile client's origin in advance, and
 // credentialed requests can't use a wildcard "*" anyway.
 const CORS_METHODS = "GET, POST, PATCH, DELETE, OPTIONS";
-const CORS_HEADERS = "Content-Type, Authorization";
+const CORS_HEADERS = "Content-Type, Authorization, setupToken, X-Setup-Token";
 
 function corsHeaders(origin: string | null): HeadersInit {
 	if (!origin) return {};
@@ -132,7 +136,7 @@ function preflightResponse(origin: string | null) {
 	});
 }
 
-type RouteHandler = (req: never) => Response | Promise<Response>;
+type RouteHandler = (req: Bun.BunRequest) => Response | Promise<Response>;
 type RouteValue = RouteHandler | Record<string, RouteHandler>;
 
 // Previously the server logged almost nothing during normal operation (one
@@ -148,16 +152,16 @@ function logRequest(req: Request, res: Response, startedAt: number) {
 	console.log(`${req.method} ${new URL(req.url).pathname} ${res.status} ${ms}ms`);
 }
 
-function withCors<T extends Record<string, RouteValue>>(routes: T): T {
+function withCors(routes: Record<string, RouteValue>) {
 	const wrapped: Record<string, RouteValue> = {};
 
 	for (const [path, value] of Object.entries(routes)) {
 		if (typeof value === "function") {
-			wrapped[path] = async (req: Request) => {
+			wrapped[path] = async (req: Bun.BunRequest) => {
 				const origin = req.headers.get("origin");
 				if (req.method === "OPTIONS") return preflightResponse(origin);
 				const startedAt = performance.now();
-				const res = await value(req as never);
+				const res = await value(req);
 				logRequest(req, res, startedAt);
 				for (const [key, val] of Object.entries(corsHeaders(origin))) res.headers.set(key, val as string);
 				return res;
@@ -165,10 +169,10 @@ function withCors<T extends Record<string, RouteValue>>(routes: T): T {
 		} else {
 			const methods: Record<string, RouteHandler> = {};
 			for (const [method, fn] of Object.entries(value)) {
-				methods[method] = async (req: Request) => {
+				methods[method] = async (req: Bun.BunRequest) => {
 					const origin = req.headers.get("origin");
 					const startedAt = performance.now();
-					const res = await fn(req as never);
+					const res = await fn(req);
 					logRequest(req, res, startedAt);
 					for (const [key, val] of Object.entries(corsHeaders(origin))) res.headers.set(key, val as string);
 					return res;
@@ -179,7 +183,7 @@ function withCors<T extends Record<string, RouteValue>>(routes: T): T {
 		}
 	}
 
-	return wrapped as T;
+	return wrapped;
 }
 
 const server = Bun.serve({
@@ -205,13 +209,14 @@ const server = Bun.serve({
 					if (!getSettings().signupEnabled) {
 						return Response.json({ error: "Sign ups are currently disabled" }, { status: 403 });
 					}
-					const { username, email, password, accentHue } = await readRegisterBody(req);
+					const { username, email, password, accentHue, setupToken } = await readRegisterBody(req);
 					const { user, token } = await register(
 						username,
 						password,
 						email,
 						accentHue,
-						req.headers.get("user-agent")
+						req.headers.get("user-agent"),
+						setupToken
 					);
 					return Response.json({ ...user, token }, { headers: { "Set-Cookie": sessionCookie(token) } });
 				} catch (err) {
@@ -510,7 +515,12 @@ const server = Bun.serve({
 			GET: (req) => {
 				try {
 					const user = requireUser(req);
-					purgeExpiredTrash();
+					try {
+						purgeExpiredTrash();
+					} catch (error) {
+						if (!(error instanceof AudioRemovalError)) throw error;
+						console.error("Expired recording cleanup failed", error);
+					}
 					return Response.json(listRecordings(user.id));
 				} catch (err) {
 					return authErrorResponse(err) ?? new Response(null, { status: 401 });
@@ -897,7 +907,7 @@ const server = Bun.serve({
 					const user = requireUser(req);
 					const archive = buildExportArchive(user.id);
 					const filename = `recoral-export-${new Date().toISOString().slice(0, 10)}.zip`;
-					return new Response(Readable.toWeb(archive) as ReadableStream, {
+					return new Response(Readable.toWeb(archive) as unknown as ReadableStream, {
 						headers: {
 							"Content-Type": "application/zip",
 							"Content-Disposition": `attachment; filename="${filename}"`

@@ -15,5 +15,6 @@ README.md
 # export sitting at the repo root (270MB, also gitignored, also unused by
 # the build).
 server/data/
+/data/
 *.zip
 Takeout/

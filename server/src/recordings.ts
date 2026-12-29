@@ -1,5 +1,6 @@
 import type { Recording, TranscriptStatus } from "@recoral/shared";
-import { mkdirSync, unlinkSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
+import { removeAudio, remuxWebm } from "./audioFiles";
 import { db } from "./db";
 import { broadcast } from "./realtime";
 import { getSettings } from "./settings";
@@ -213,6 +214,10 @@ export async function createRecording(params: {
 	mkdirSync(userDir, { recursive: true });
 	const filePath = `${userDir}/${id}.${ext}`;
 	await Bun.write(filePath, buffer);
+	// Keep the input hash for duplicate detection, but bill the stored bytes.
+	if (ext.toLowerCase() === "webm" || /^(audio|video)\/webm(;|$)/i.test(params.file.type)) {
+		await remuxWebm(filePath);
+	}
 
 	const createdAt = params.createdAt ?? new Date().toISOString();
 	const transcript = params.transcript ?? null;
@@ -228,7 +233,7 @@ export async function createRecording(params: {
 			filePath,
 			contentHash,
 			params.durationSeconds,
-			buffer.byteLength,
+			statSync(filePath).size,
 			params.file.type || "audio/mpeg",
 			createdAt,
 			transcript,
@@ -275,26 +280,20 @@ export function updateRecording(
 export function deleteRecording(userId: string, id: string) {
 	const row = getRow(userId, id);
 	if (!row) return;
-	try {
-		unlinkSync(row.file_path);
-	} catch {}
+	removeAudio(row.file_path);
 	db.run("DELETE FROM recording_tags WHERE recording_id = ?", [id]);
 	db.run("DELETE FROM recordings WHERE id = ?", [id]);
 	broadcast(userId, "recordings");
 }
 
-// "Empty Bin": one request, one transaction, instead of the client looping
-// deleteRecording() once per item (confirmed a real problem: a bin with
-// hundreds of items meant hundreds of individual DELETE requests hammering
-// the server one at a time). File removal stays outside the DB transaction
-// (filesystem writes aren't part of SQLite's atomicity anyway, and a failed
-// unlink is already non-fatal, see deleteRecording above), everything else
-// happens as a single batch.
+// Unlink before deleting rows. A retry can safely skip already removed files.
 export function emptyTrashedRecordings(userId: string) {
 	const rows = db
 		.query<RecordingRow, [string]>("SELECT * FROM recordings WHERE user_id = ? AND trashed_at IS NOT NULL")
 		.all(userId);
 	if (rows.length === 0) return;
+
+	for (const row of rows) removeAudio(row.file_path);
 
 	const deleteAll = db.transaction(() => {
 		for (const row of rows) {
@@ -303,12 +302,6 @@ export function emptyTrashedRecordings(userId: string) {
 		}
 	});
 	deleteAll();
-
-	for (const row of rows) {
-		try {
-			unlinkSync(row.file_path);
-		} catch {}
-	}
 	broadcast(userId, "recordings");
 }
 
@@ -318,9 +311,7 @@ export function purgeExpiredTrash() {
 		.query<RecordingRow, [string]>("SELECT * FROM recordings WHERE trashed_at IS NOT NULL AND trashed_at < ?")
 		.all(cutoff);
 	for (const row of rows) {
-		try {
-			unlinkSync(row.file_path);
-		} catch {}
+		removeAudio(row.file_path);
 		db.run("DELETE FROM recording_tags WHERE recording_id = ?", [row.id]);
 		db.run("DELETE FROM recordings WHERE id = ?", [row.id]);
 	}

@@ -5,7 +5,7 @@ const dataDir = process.env.DATA_DIR ?? "./data";
 mkdirSync(dataDir, { recursive: true });
 
 export const db = new Database(`${dataDir}/recoral.sqlite`);
-db.exec("PRAGMA journal_mode = WAL;");
+db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;");
 
 db.run(`
 	CREATE TABLE IF NOT EXISTS users (
@@ -56,42 +56,6 @@ db.run(`
 ensureColumn("sessions", "user_agent", "user_agent TEXT");
 ensureColumn("sessions", "last_seen_at", "last_seen_at TEXT");
 db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_id ON sessions(id)");
-
-db.run(`
-	CREATE TABLE IF NOT EXISTS tags (
-		id TEXT PRIMARY KEY,
-		user_id TEXT NOT NULL REFERENCES users(id),
-		name TEXT NOT NULL,
-		hue INTEGER NOT NULL,
-		created_at TEXT NOT NULL,
-		trashed_at TEXT
-	)
-`);
-
-// Older databases created `tags` with an inline UNIQUE(user_id, name), which
-// would block reusing a trashed tag's name for a new active tag. bun:sqlite
-// can't ALTER a constraint away, so rebuild the table without it the one time
-// it's found, then rely on the partial index below for active-only uniqueness.
-const tagsTableSql = db
-	.query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tags'")
-	.get();
-if (tagsTableSql?.sql.includes("UNIQUE(user_id, name)")) {
-	db.run("ALTER TABLE tags RENAME TO tags_old");
-	db.run(`
-		CREATE TABLE tags (
-			id TEXT PRIMARY KEY,
-			user_id TEXT NOT NULL REFERENCES users(id),
-			name TEXT NOT NULL,
-			hue INTEGER NOT NULL,
-			created_at TEXT NOT NULL,
-			trashed_at TEXT
-		)
-	`);
-	db.run("INSERT INTO tags (id, user_id, name, hue, created_at) SELECT id, user_id, name, hue, created_at FROM tags_old");
-	db.run("DROP TABLE tags_old");
-}
-ensureColumn("tags", "trashed_at", "trashed_at TEXT");
-db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_active_name ON tags(user_id, name) WHERE trashed_at IS NULL");
 
 db.run(`
 	CREATE TABLE IF NOT EXISTS settings (
@@ -149,10 +113,60 @@ ensureColumn("recordings", "transcript_status", "transcript_status TEXT NOT NULL
 // done before this column existed) should read as done, not none.
 db.run("UPDATE recordings SET transcript_status = 'done' WHERE transcript IS NOT NULL AND transcript_status = 'none'");
 
-db.run(`
-	CREATE TABLE IF NOT EXISTS recording_tags (
-		recording_id TEXT NOT NULL REFERENCES recordings(id),
-		tag_id TEXT NOT NULL REFERENCES tags(id),
-		PRIMARY KEY (recording_id, tag_id)
-	)
-`);
+// SQLite may rewrite child references on RENAME even with FK enforcement
+// disabled. Recreate the join table for both legacy and affected databases.
+export function migrateTags(db: Database) {
+	const createTags = () => db.run(`
+		CREATE TABLE IF NOT EXISTS tags (
+			id TEXT PRIMARY KEY,
+			user_id TEXT NOT NULL REFERENCES users(id),
+			name TEXT NOT NULL,
+			hue INTEGER NOT NULL,
+			created_at TEXT NOT NULL,
+			trashed_at TEXT
+		)
+	`);
+	const createLinks = () => db.run(`
+		CREATE TABLE IF NOT EXISTS recording_tags (
+			recording_id TEXT NOT NULL REFERENCES recordings(id),
+			tag_id TEXT NOT NULL REFERENCES tags(id),
+			PRIMARY KEY (recording_id, tag_id)
+		)
+	`);
+
+	db.exec("PRAGMA foreign_keys = OFF");
+	try {
+		db.transaction(() => {
+			createTags();
+			createLinks();
+			const { sql } = db.query<{ sql: string }, []>(
+				"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tags'"
+			).get()!;
+			const legacy = /unique\s*\(\s*user_id\s*,\s*name\s*\)/i.test(sql);
+			const broken = db.query<{ table: string }, []>("PRAGMA foreign_key_list(recording_tags)")
+				.all().some((fk) => fk.table === "tags_old");
+
+			const columns = db.query<{ name: string }, []>("PRAGMA table_info(tags)").all();
+			if (!columns.some((c) => c.name === "trashed_at")) db.run("ALTER TABLE tags ADD COLUMN trashed_at TEXT");
+			if (legacy) {
+				db.run("ALTER TABLE tags RENAME TO tags_old");
+				createTags();
+				const fields = "id, user_id, name, hue, created_at, trashed_at";
+				db.run(`INSERT INTO tags (${fields}) SELECT ${fields} FROM tags_old`);
+			}
+			if (legacy || broken) {
+				db.run("ALTER TABLE recording_tags RENAME TO recording_tags_old");
+				createLinks();
+				db.run("INSERT INTO recording_tags SELECT recording_id, tag_id FROM recording_tags_old");
+				db.run("DROP TABLE recording_tags_old");
+				if (legacy) db.run("DROP TABLE tags_old");
+				if (db.query("PRAGMA foreign_key_check").get()) throw new Error("Tag migration failed foreign key check");
+			}
+			db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_active_name ON tags(user_id, name) WHERE trashed_at IS NULL");
+		}).immediate();
+	} finally {
+		db.exec("PRAGMA foreign_keys = ON");
+	}
+}
+
+migrateTags(db);
