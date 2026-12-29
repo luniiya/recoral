@@ -2,7 +2,7 @@ import { state, untrack } from "$lib/reactivity";
 import type { User } from "@recoral/shared";
 import { api } from "./api";
 import { bootLog } from "./bootLog";
-import { readLocalCache, writeLocalCache } from "./localCache";
+import { type Account, readLocalCache, writeLocalCache } from "./localCache";
 import { onboarding } from "./onboarding";
 import { isNativePlatform } from "./platform";
 // Offline mode has no account, but the app still wants a "user" (the guard
@@ -27,16 +27,34 @@ function readLocalProfile(): User {
 // account info instead of bouncing to a login screen there'd be no way to
 // actually submit while offline anyway.
 const CACHED_USER_KEY = "recoral_cached_user";
-function cacheUser(next: User | null) {
-  if (next) writeLocalCache(CACHED_USER_KEY, next);
-  else if (typeof localStorage !== "undefined")
-    localStorage.removeItem(CACHED_USER_KEY);
+function cachedUser(): User | null {
+  if (onboarding.isOffline) return readLocalProfile();
+  const cached = readLocalCache<{ serverUrl: string; user: User } | null>(
+    CACHED_USER_KEY, null,
+  );
+  return cached?.serverUrl === api.baseUrl && api.token ? cached.user ?? null : null;
 }
-let user = state<User | null>(
-  onboarding.isOffline
-    ? readLocalProfile()
-    : readLocalCache<User | null>(CACHED_USER_KEY, null),
-);
+const user = state<User | null>(cachedUser());
+function owner(next: User | null): Account | null {
+  return next && !onboarding.isOffline && next.id !== "local"
+    ? { serverUrl: api.baseUrl, userId: next.id }
+    : null;
+}
+// Object identity also distinguishes logout followed by login to the same account.
+const session = state(owner(user.value));
+export function currentAccount() {
+  const account = session.value;
+  return account?.serverUrl === api.baseUrl && !onboarding.isOffline ? account : null;
+}
+const listeners = new Set<() => void>();
+export function onAccountChange(reset: () => void) {
+  listeners.add(reset);
+  reset();
+}
+let generation = 0;
+function stillCurrent(start: number, url: string) {
+  return generation === start && api.baseUrl === url && !onboarding.isOffline;
+}
 // Only true when there's genuinely nothing to show yet (first-ever login on
 // this device/browser). A cached user means the app renders instantly with
 // that stale-but-usable state while refresh() reconciles with the server in
@@ -51,19 +69,33 @@ let loading = state(user.value === null);
 // color can override the user's own accentHue), which this module doesn't
 // know about.
 function setUser(next: User | null) {
+  const account = owner(next);
+  const old = session.value;
+  generation++;
+  refreshPromise = null;
+  if (!account || old?.userId !== account.userId || old.serverUrl !== account.serverUrl) {
+    session.value = account;
+    untrack(() => listeners.forEach((reset) => reset()));
+  }
   user.value = next;
-  cacheUser(next);
+  loading.value = false;
+  if (account) writeLocalCache(CACHED_USER_KEY, { serverUrl: account.serverUrl, user: next });
+  else if (typeof localStorage !== "undefined") localStorage.removeItem(CACHED_USER_KEY);
 }
 let refreshPromise: Promise<void> | null = null;
 function refresh(): Promise<void> {
-  return (refreshPromise ??= performRefresh().finally(() => {
-    refreshPromise = null;
-  }));
+  if (refreshPromise) return refreshPromise;
+  const request = untrack(performRefresh).finally(() => {
+    if (refreshPromise === request) refreshPromise = null;
+  });
+  refreshPromise = request;
+  return request;
 }
 async function performRefresh() {
+  const start = generation;
+  const url = api.baseUrl;
   if (untrack(() => onboarding.isOffline)) {
-    user.value = readLocalProfile();
-    loading.value = false;
+    setUser(readLocalProfile());
     bootLog("auth.refresh: offline mode, using the local profile");
     return;
   }
@@ -118,12 +150,16 @@ async function performRefresh() {
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
-      setUser(await res.json());
+      const profile = await res.json();
+      if (!stillCurrent(start, url)) return;
+      setUser(profile);
       bootLog(
         `auth.refresh: ok, logged in (${Date.now() - startedAt}ms total)`,
       );
     } else if (res.status === 401) {
       // Server explicitly says this session is invalid, a real logout.
+      if (!stillCurrent(start, url)) return;
+      api.setToken(null);
       setUser(null);
       bootLog(
         `auth.refresh: 401, session invalid (${Date.now() - startedAt}ms total)`,
@@ -144,7 +180,7 @@ async function performRefresh() {
       err,
     );
   } finally {
-    loading.value = false;
+    if (generation === start) loading.value = false;
     bootLog(
       `auth.refresh: done, loading = false (${Date.now() - startedAt}ms total)`,
     );
@@ -157,6 +193,10 @@ function skipRefresh() {
   loading.value = false;
 }
 async function submit(path: string, body: Record<string, unknown>) {
+  // A refresh begun on the login screen must not invalidate a later login.
+  const start = ++generation;
+  refreshPromise = null;
+  const url = api.baseUrl;
   const res = await api.fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -164,11 +204,14 @@ async function submit(path: string, body: Record<string, unknown>) {
     body: JSON.stringify(body),
   });
   const data = await res.json();
+  if (!stillCurrent(start, url)) return;
   if (!res.ok) throw new Error(data.error ?? "Something went wrong");
   const { token, ...userData } = data as User & {
     token?: string;
   };
-  if (token) api.setToken(token);
+  // Never leave an old profile paired with a new token if storage fills up.
+  if (typeof localStorage !== "undefined") localStorage.removeItem(CACHED_USER_KEY);
+  api.setToken(token ?? null);
   setUser(userData as User);
 }
 async function login(identifier: string, password: string) {
@@ -195,6 +238,8 @@ async function updateAccount(updates: {
   password?: string;
   currentPassword?: string;
 }) {
+  const start = generation;
+  const url = api.baseUrl;
   if (onboarding.isOffline) {
     const next: User = { ...readLocalProfile() };
     if (updates.accentHue !== undefined) next.accentHue = updates.accentHue;
@@ -212,9 +257,12 @@ async function updateAccount(updates: {
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error ?? "Something went wrong");
+  if (!stillCurrent(start, url)) return;
   setUser(data as User);
 }
 async function deleteAccount(currentPassword: string) {
+  const start = generation;
+  const url = api.baseUrl;
   const res = await api.fetch("/api/account", {
     method: "DELETE",
     headers: { "Content-Type": "application/json" },
@@ -225,14 +273,14 @@ async function deleteAccount(currentPassword: string) {
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error ?? "Something went wrong");
   }
+  if (!stillCurrent(start, url)) return;
   api.setToken(null);
   setUser(null);
 }
 // Offline mode -> "Connect to a server": drop the local profile as the
 // current user so the login screen shows; the profile itself stays saved.
 function leaveOfflineProfile() {
-  user.value = null;
-  cacheUser(null);
+  setUser(null);
 }
 function logout() {
   // Telling the server is best-effort and must never block clearing the

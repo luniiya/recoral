@@ -1,7 +1,8 @@
 import { state, derived } from "$lib/reactivity";
 import type { Tag } from "@recoral/shared";
 import { api } from "./api";
-import { readLocalCache, writeLocalCache } from "./localCache";
+import { currentAccount, onAccountChange } from "./auth";
+import { accountKey, readLocalCache, writeLocalCache } from "./localCache";
 import { onboarding } from "./onboarding";
 const TAG_TRASH_RETENTION_DAYS = 30;
 const CACHED_TAGS_KEY = "recoral_cached_tags";
@@ -9,12 +10,31 @@ const CACHED_TAGS_KEY = "recoral_cached_tags";
 // after connecting a server until every local recording using them has
 // uploaded (sync.ts maps them to server tags by name).
 const LOCAL_TAGS_KEY = "recoral_local_tags";
-let localTags = state<Tag[]>(readLocalCache<Tag[]>(LOCAL_TAGS_KEY, []));
-let all = state<Tag[]>(
-  onboarding.isOffline
-    ? localTags.value
-    : readLocalCache<Tag[]>(CACHED_TAGS_KEY, []),
-);
+const localTags = state<Tag[]>([]);
+function localTagsKey() {
+  const account = currentAccount();
+  return account ? LOCAL_TAGS_KEY + accountKey(account) : LOCAL_TAGS_KEY;
+}
+const loaded = state(false);
+const all = state<Tag[]>([]);
+onAccountChange(() => {
+  const account = currentAccount();
+  const offline = readLocalCache<Tag[]>(LOCAL_TAGS_KEY, []);
+  if (account) {
+    // Keep tag names with the first account until its offline uploads finish.
+    localTags.value = [...readLocalCache<Tag[]>(localTagsKey(), []), ...offline];
+    if (offline.length) {
+      writeLocalCache(localTagsKey(), localTags.value);
+      writeLocalCache(LOCAL_TAGS_KEY, []);
+    }
+  } else {
+    localTags.value = onboarding.isOffline ? offline : [];
+  }
+  loaded.value = false;
+  all.value = account
+    ? readLocalCache<Tag[]>(CACHED_TAGS_KEY + accountKey(account), [])
+    : onboarding.isOffline ? localTags.value : [];
+});
 function saveLocal(next: Tag[]) {
   localTags.value = next;
   all.value = next;
@@ -22,7 +42,7 @@ function saveLocal(next: Tag[]) {
 }
 function clearLocalTags() {
   localTags.value = [];
-  writeLocalCache(LOCAL_TAGS_KEY, []);
+  writeLocalCache(localTagsKey(), []);
 }
 // A tag and its subtags ("a" covers "a/b", "a/b/c"), the same cascade the
 // server applies when trashing/restoring/deleting.
@@ -40,7 +60,7 @@ function purgeLocalTrash() {
   );
   if (kept.length !== localTags.value.length) saveLocal(kept);
 }
-let loaded = state(false);
+
 let list = derived(() => all.value.filter((t) => t.trashedAt === null));
 let trashed = derived(() => all.value.filter((t) => t.trashedAt !== null));
 async function load() {
@@ -50,6 +70,8 @@ async function load() {
     loaded.value = true;
     return;
   }
+  const account = currentAccount();
+  if (!account) return;
   try {
     // Bounded: an unreachable server otherwise leaves `loaded` (and
     // whatever's waiting on it) hanging for however long the OS network
@@ -60,13 +82,15 @@ async function load() {
       signal: AbortSignal.timeout(8000),
     });
     if (res.ok) {
-      all.value = await res.json();
-      writeLocalCache(CACHED_TAGS_KEY, all.value);
+      const tags = await res.json();
+      if (account !== currentAccount()) return;
+      all.value = tags;
+      writeLocalCache(CACHED_TAGS_KEY + accountKey(account), tags);
     }
   } catch {
     // Offline: keep showing whatever was cached from the last successful load.
   } finally {
-    loaded.value = true;
+    if (account === currentAccount()) loaded.value = true;
   }
 }
 async function create(name: string, hue: number): Promise<Tag> {
@@ -85,6 +109,7 @@ async function create(name: string, hue: number): Promise<Tag> {
     saveLocal([...all.value, tag]);
     return tag;
   }
+  const account = currentAccount();
   const res = await api.fetch("/api/tags", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -92,6 +117,7 @@ async function create(name: string, hue: number): Promise<Tag> {
     body: JSON.stringify({ name, hue }),
   });
   const body = await res.json();
+  if (!account || account !== currentAccount()) throw new Error("Session changed");
   if (!res.ok) throw new Error(body.error ?? "Something went wrong");
   all.value = [...all.value, body];
   return body;
@@ -130,6 +156,7 @@ async function update(
     saveLocal(next);
     return next.find((t) => t.id === id)!;
   }
+  const account = currentAccount();
   const res = await api.fetch(`/api/tags/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
@@ -137,6 +164,7 @@ async function update(
     body: JSON.stringify(updates),
   });
   const body = await res.json();
+  if (!account || account !== currentAccount()) throw new Error("Session changed");
   if (!res.ok) throw new Error(body.error ?? "Something went wrong");
   all.value = all.value.map((t) => (t.id === id ? body : t));
   return body;

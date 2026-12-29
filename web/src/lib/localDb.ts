@@ -91,7 +91,7 @@ async function migrateLegacy() {
   const set: Statement[] = [
     ...pending.map(pendingUpsert),
     ...Object.entries(files).map(([id, path]) => localFileUpsert(id, path)),
-    ...server.map(serverUpsert),
+    ...server.map((r) => serverUpsert(r, "")),
   ];
   if (set.length > 0) await plugin.run({ statements: set });
   await Promise.all([
@@ -127,11 +127,11 @@ function write(statements: Statement[]): Promise<void> {
   return next;
 }
 
-async function rows<T>(sql: string): Promise<T[]> {
+async function rows<T>(sql: string, values: unknown[] = []): Promise<T[]> {
   await ensureReady();
   // Reads wait for queued writes, so a read right after a write sees it.
   await writeChain;
-  const result = await plugin.query({ sql });
+  const result = await plugin.query({ sql, values });
   return result.rows as T[];
 }
 
@@ -149,11 +149,11 @@ function localFileUpsert(serverId: string, filePath: string): Statement {
     values: [serverId, filePath],
   };
 }
-function serverUpsert(r: Recording): Statement {
+function serverUpsert(r: Recording, prefix: string): Statement {
   return {
     sql:
       "INSERT OR REPLACE INTO server_recordings (id, created_at, data) VALUES (?, ?, ?);",
-    values: [r.id, r.createdAt, JSON.stringify(r)],
+    values: [prefix + r.id, r.createdAt, JSON.stringify(r)],
   };
 }
 
@@ -206,19 +206,23 @@ export const localDb = {
       localFileUpsert(serverId, filePath),
     ]);
   },
-  async serverRecordings(): Promise<Recording[]> {
+  async serverRecordings(prefix: string): Promise<Recording[]> {
     const result = await rows<{ data: string }>(
-      "SELECT data FROM server_recordings ORDER BY created_at DESC;",
+      "SELECT data FROM server_recordings WHERE substr(id, 1, length(?)) = ? ORDER BY created_at DESC;",
+      [prefix, prefix],
     );
     return result
       .map((r) => parseJson<Recording | null>(r.data, null))
       .filter((r): r is Recording => r !== null);
   },
   // The server's full list replaces the cached one.
-  replaceServerRecordings(list: Recording[]) {
+  replaceServerRecordings(prefix: string, list: Recording[]) {
     return write([
-      { sql: "DELETE FROM server_recordings;", values: [] },
-      ...list.map(serverUpsert),
+      {
+        sql: "DELETE FROM server_recordings WHERE substr(id, 1, length(?)) = ?;",
+        values: [prefix, prefix],
+      },
+      ...list.map((r) => serverUpsert(r, prefix)),
     ]);
   },
   clearServerRecordings() {

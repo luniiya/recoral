@@ -20,3 +20,9 @@ export function writeLocalCache<T>(key: string, value: T) {
     // storage full or unavailable, not worth failing over
   }
 }
+
+export type Account = { serverUrl: string; userId: string };
+
+export function accountKey(account: Account): string {
+  return JSON.stringify([account.serverUrl, account.userId]) + ":";
+}
